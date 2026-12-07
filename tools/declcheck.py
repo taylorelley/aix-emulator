@@ -43,8 +43,11 @@ def provided():
     return have
 
 
+DEFS = ['-D_ALL_SOURCE']
+
+
 def declared(sysroot, header):
-    r = subprocess.run(['clang', f'--target={TARGET}', f'-isysroot{sysroot}', '-D_ALL_SOURCE', '-w',
+    r = subprocess.run(['clang', f'--target={TARGET}', f'-isysroot{sysroot}', *DEFS, '-w',
                         '-fsyntax-only', '-Xclang', '-ast-dump=json', '-x', 'c', '-'],
                        input=f'#include <{header}>\n', capture_output=True, text=True)
     if r.returncode != 0:
@@ -69,7 +72,11 @@ def main():
     ap.add_argument('--sysroot', required=True)
     ap.add_argument('--headers')
     ap.add_argument('--out')
+    ap.add_argument('--default-features', action='store_true',
+                    help='compile without -D_ALL_SOURCE (what most programs see)')
     a = ap.parse_args()
+    if a.default_features:
+        DEFS.clear()
     inc = os.path.join(a.sysroot, 'usr/include')
     headers = a.headers.split(',') if a.headers else sorted(
         os.path.relpath(os.path.join(d, f), inc) for d, _, fs in os.walk(inc)

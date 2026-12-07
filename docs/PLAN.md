@@ -73,9 +73,11 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [ ] Remaining libc static members: `fstab_64`, `itrunc_64`, `longjmp_64`
       (already covered by setjmp?), `vsaveres_64`; confirm what clang emits
       calls to (e.g. `_savegpr*` / vector save/restore)
-- [ ] Missing libc functions with simple open implementations (`llabs`, ...);
-      run `tools/declcheck.py` and sort the 560 "missing" into: provide in a
-      static member / AIX lacks it (hide behind a feature macro) / Linux-only
+- [x] Declared-but-missing functions resolved: llabs as a static member;
+      libc dl_64/cthread_64/uchar_64, libiconv.a(shr4_64.o), libbsd.a(shr_64.o)
+      stubs added; the 141 functions AIX does not provide are undeclared
+      (sysroot/include-aix/UNDECLARE, tools/undeclare.py); check.sh fails on
+      any new one
 - [ ] Resolve the 7 remaining macro differences (`RES_*` in resolv.h)
 - [x] musl hook functions mapped to AIX: assert -> __assert_c99, SIGRTMIN/MAX
       constants, FLT_ROUNDS -> fp_read_rnd (only GNU-only stdio_ext/cpuset remain)
@@ -92,12 +94,12 @@ checks (VM tests optional/manual), licence review of committed facts.
       siginfo_t (flat AIX fields), stack_t, fd_set, glob_t, regex_t, wordexp_t,
       posix_spawn*_t, sem_t (int), fpos_t (long), msghdr, cmsghdr, rusage
 - [ ] ucontext_t / mcontext_t (AIX embeds struct __jmpbuf; hand work)
-- [ ] Hide declarations that AIX lacks rather than fail at link time (decide
-      policy)
+- [x] Hide declarations that AIX lacks (undeclare: compile error, as on AIX)
 - [ ] More libraries: export lists and stubs for libcrypt, libdl/`dlopen` (in
       libc?), librt, libiconv, libodm, libperfstat; extend `mkref.sh` filesets
-- [ ] Confirm the libc 64-bit static member set from a full base `libc.a`
-      (only update members are on TL4 media)
+- [x] Complete libc.a from the installed VM (vm/fetch-ref.sh): 8 shared and
+      44 static 64-bit members; static members we implement: string, setjmp,
+      llabs (others are XL-compiler helpers or duplicate libm)
 
 ### Phase 3: Breadth
 - [x] C++: LLVM 18.1.8 libc++/libc++abi/libunwind built static for AIX
@@ -124,8 +126,9 @@ checks (VM tests optional/manual), licence review of committed facts.
       Rust libc)
 
 ### Phase 4: Packaging and process
-- [ ] CI: build toolchain, `tests/linktest`, ABI checks against committed
-      facts (no IBM media needed), header compile tests
+- [x] CI (.github/workflows/ci.yml): builds binutils (patched), sysroot,
+      kit, libc++ from scratch; tools/check.sh verifies all committed facts,
+      header compiles, declarations, runtime test build
 - [ ] Release tarball of `build/aixkit` (binutils + scripts + open sysroot)
 - [ ] Documentation: user guide, how to regenerate facts, how to add a library
 - [ ] Licence/provenance review of every committed facts file

@@ -30,9 +30,15 @@ for spec in "$root"/sysroot/abi/*-init.spec; do
   fi
 done
 
-res=$(python3 -I "$root/tools/declcheck.py" --sysroot "$sysroot" --out /dev/null 2>&1 | tail -1)
-echo "info decls: $res"
-grep -q ' 0 headers failed to compile' <<<"$res" || { echo "FAIL headers do not all compile"; fail=1; }
+tsv=$(mktemp)
+res=$(python3 -I "$root/tools/declcheck.py" --sysroot "$sysroot" --out "$tsv" 2>&1 | tail -1)
+missing=$(awk -F'\t' '$3=="MISSING" && $2!="alloca"{print $2}' "$tsv" | tr '\n' ' ')
+rm -f "$tsv"
+if grep -q ' 0 headers failed to compile' <<<"$res" && [[ -z $missing ]]; then
+  echo "ok   decls: $res"
+else
+  echo "FAIL decls: $res; declared but not provided by AIX: ${missing:-none}"; fail=1
+fi
 
 if "$root/tests/runtime/build.sh" > /dev/null 2>&1; then
   echo "ok   runtime tests build ($(ls "$root/build/runtime" | wc -l) files)"

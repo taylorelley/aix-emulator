@@ -32,6 +32,10 @@ facts="$root/sysroot/abi/macros.facts"
 # code relies on that (e.g. passing NULL as an integer); musl uses nullptr.
 grep -rl '^#define NULL nullptr' "$out" | xargs -r sed -i 's|^#define NULL nullptr$|#define NULL 0L /* AIX: integer null in C++ (aixkit) */|'
 
+# Remove declarations of functions AIX does not provide (include-aix/UNDECLARE).
+[[ -e "$aix/UNDECLARE" ]] && python3 -I "$root/tools/undeclare.py" apply "$aix/UNDECLARE" "$out"
+rm -f "$out/UNDECLARE"
+
 # Drop Linux/glibc-only musl headers AIX does not have (include-aix/REMOVE).
 if [[ -e "$aix/REMOVE" ]]; then
   grep -v '^#' "$aix/REMOVE" | while read -r h; do [[ -n "$h" ]] && rm -f "$out/$h"; done

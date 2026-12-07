@@ -16,10 +16,16 @@ mkdir -p "$out" "$priv/lib"
 
 [[ -d "$open" ]] || { echo "run tools/mksysroot.sh first" >&2; exit 1; }
 
-# Reference libc.a: IBM's 64-bit shared members (the update set on the TL4 media).
-rm -f "$priv/lib/libc.a"
-"$tc-ar" -X64 rc "$priv/lib/libc.a" "$ref"/inst_updt/libc.a/{shr,aio,posix_aio,pse,pty}_64.o 2>/dev/null
-ln -sf "$ref/libpthreads.a" "$priv/lib/libpthreads.a"
+# Reference libraries: the complete archives copied from the installed AIX VM
+# (vm/fetch-ref.sh) when present, else the TL4 media's update members.
+rm -f "$priv/lib/libc.a" "$priv/lib/libpthreads.a"
+if [[ -e "$root/private/vm-ref/libc.a" ]]; then
+  ln -sf "$root/private/vm-ref/libc.a" "$priv/lib/libc.a"
+  ln -sf "$root/private/vm-ref/libpthreads.a" "$priv/lib/libpthreads.a"
+else
+  "$tc-ar" -X64 rc "$priv/lib/libc.a" "$ref"/inst_updt/libc.a/{shr,aio,posix_aio,pse,pty}_64.o 2>/dev/null
+  ln -sf "$ref/libpthreads.a" "$priv/lib/libpthreads.a"
+fi
 
 ldflags=(-b64 -e __start -blibpath:/usr/lib:/lib -bpT:0x100000000 -bpD:0x110000000)
 crt0="$open/crt0_64.o"

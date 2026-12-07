@@ -45,7 +45,8 @@ done
 # (Unwind_AIXExtras.cpp, excluding cxa_thread_atexit.cpp, ...). Use the
 # variable form instead.
 grep -rl --include=CMakeLists.txt '${CMAKE_SYSTEM_NAME} MATCHES "AIX"' "$src/libunwind" "$src/libcxxabi" "$src/libcxx" \
-  | xargs -r sed -i 's/\${CMAKE_SYSTEM_NAME} MATCHES "AIX"/CMAKE_SYSTEM_NAME MATCHES "AIX"/g'
+  | xargs -r sed -i 's/\${CMAKE_SYSTEM_NAME} MATCHES "AIX"/CMAKE_SYSTEM_NAME MATCHES "AIX"/g' \
+  || true   # grep finds nothing once patched (re-runs)
 
 command -v cmake >/dev/null || { echo "cmake required (e.g. pip install cmake)" >&2; exit 1; }
 [[ -x "$root/build/pyenv/bin/ninja" ]] || { python3 -m venv "$root/build/pyenv"; "$root/build/pyenv/bin/pip" install -q ninja; }

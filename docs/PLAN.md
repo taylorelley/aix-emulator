@@ -19,8 +19,8 @@ Last updated: 2026-12-07.
 | Kernel millicode (absolute `XO` symbols) | Done |
 | libc static members | `string_64.o`, `setjmp_64.o` done; others missing |
 | Headers (musl 1.2.6 + AIX overlay + facts) | First pass done: 47/47 core, 165/169 types, `struct stat` exact, macros 1814 -> 7 differences |
-| libm, compiler runtime (`libgcc`, `libgcc_s`) | Empty placeholders |
-| AIX test VM (QEMU pseries) | BOS install finishing; **no programs run yet** |
+| libm, compiler runtime | libm (musl), compiler-rt builtins; verified on AIX |
+| AIX test VM (QEMU pseries) | **Running** (patched QEMU, SSH); `vm/test.sh` runtime suite passes |
 | 32-bit (XCOFF32) | Not started |
 
 ## Phases
@@ -50,16 +50,16 @@ checks (VM tests optional/manual), licence review of committed facts.
 ## To-do
 
 ### Phase 1: VM and runtime verification
-- [ ] Finish the install; boot from `hdisk0` (`vm/run.sh disk`)
+- [x] Finish the install; boot from `hdisk0` (needs patched QEMU, see vm/README.md)
 - [x] Boot hung at LED 0554 (fsck64): replaced /sbin/helpers/jfs2/fsck64 with
       `exit 0` from maintenance mode (shell before mounting; original kept as
       fsck64.aixkit-orig); see vm/README.md
-- [ ] Check first-boot device configuration: disk, console, `ent0` virtual
-      Ethernet (the install reported generic virtual-device filesets missing)
-- [ ] Configure networking (QEMU user net) and sshd; key-based login; host
+- [x] Check first-boot device configuration: disk, console, `ent0` OK
+- [x] Configure networking (QEMU user net) and sshd; key-based login; host
       port 2222
-- [ ] `vm/test.sh`: build tests, copy to the VM, run them, collect results
-- [ ] Run `tests/runtime` (args/exit status, libc, ctors, threads, headers, setjmp)
+- [x] `vm/test.sh`: build tests, copy to the VM, run them, collect results
+- [x] Run `tests/runtime`: all pass on AIX 7.2 (args/exit status, libc, ctors,
+      threads, headers, setjmp, math, int128)
 - [ ] Fix whatever fails; update `docs/abi/crt0-64.md` with verified facts
 - [ ] Find out whether IBM's toolchain links `libpthreads.a(init_64.o)`; verify
       that `__pth_init_routine` actually runs

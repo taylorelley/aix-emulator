@@ -5,7 +5,8 @@
 
 For each header that exists in both trees, list every object-like macro either
 side defines (clang -dM), keep those whose body looks like an integer constant
-expression, and measure their values through clang (assembly output, as in
+expression and has integer type (__builtin_classify_type 1-4), and measure
+its value through clang (assembly output, as in
 abicheck.py). Output rows: header, name, ref value, test value, status, where
 status is same | DIFF | ref-only | test-only. Values only; no header text is
 copied. Both sides compile with -D_ALL_SOURCE for maximal exposure.
@@ -44,13 +45,13 @@ def macros(sysroot, header):
     return out
 
 
-def values(sysroot, header, names, work):
+def values(sysroot, header, names, work, expr='(long long)({n})'):
     """Measure names; bisect around compile errors (non-integer bodies)."""
     def attempt(batch):
         src = os.path.join(work, 'v.c')
         body = [f'#include <{header}>', 'long long __abicheck[] = {']
         for n in batch:
-            body += [f'#ifdef {n}', f'(long long)({n}),', '#else', f'{SENTINEL}LL,', '#endif']
+            body += [f'#ifdef {n}', expr.format(n=n) + ',', '#else', f'{SENTINEL}LL,', '#endif']
         body.append('};')
         open(src, 'w').write('\n'.join(body) + '\n')
         r = clang([f'-isysroot{sysroot}', '-S', '-O0', src, '-o', src + '.s'])
@@ -104,6 +105,15 @@ def main():
                 continue
             names = set(rm) | set(tm)
             rv, tv = values(a.ref, h, names, work), values(a.test, h, names, work)
+            # Keep integer-typed macros only: (long long) would silently truncate
+            # floats/complex (e.g. _Complex_I -> 0) and pointers (SIG_IGN).
+            cls = '(long long)__builtin_classify_type({n})'
+            rc, tc = values(a.ref, h, names, work, cls), values(a.test, h, names, work, cls)
+            for n in names:
+                if rc.get(n) not in (None, 1, 2, 3, 4):
+                    rv[n] = None
+                if tc.get(n) not in (None, 1, 2, 3, 4):
+                    tv[n] = None
             for n in sorted(names):
                 r, t = rv.get(n), tv.get(n)
                 if r is None and t is None:

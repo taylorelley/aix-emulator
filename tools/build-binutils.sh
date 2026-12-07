@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Build GNU binutils targeting AIX (XCOFF32 + XCOFF64) into build/toolchain.
+#   tools/build-binutils.sh [VERSION]
+set -euo pipefail
+
+ver=${1:-2.47}
+root=$(cd "$(dirname "$0")/.." && pwd)
+b="$root/build"
+mkdir -p "$b/src" "$b/binutils-aix"
+
+tarball="$b/src/binutils-$ver.tar.xz"
+[[ -s "$tarball" ]] || curl -sSfL -o "$tarball" "https://ftp.gnu.org/gnu/binutils/binutils-$ver.tar.xz"
+[[ -d "$b/src/binutils-$ver" ]] || tar xf "$tarball" -C "$b/src"
+
+cd "$b/binutils-aix"
+"../src/binutils-$ver/configure" --target=powerpc-ibm-aix7.2 --prefix="$b/toolchain" \
+  --disable-gdb --disable-gdbserver --disable-sim --disable-gprofng \
+  --disable-werror --disable-nls MAKEINFO=true > configure.log 2>&1
+make -j"$(nproc)" MAKEINFO=true > make.log 2>&1 || { tail -30 make.log; exit 1; }
+make install MAKEINFO=true > install.log 2>&1
+ls "$b/toolchain/bin"

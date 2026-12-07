@@ -1,0 +1,11 @@
+#!/bin/sh
+# aixkit C/C++ compiler driver for 64-bit AIX. Invoked as aix-cc or aix-c++.
+# AIXKIT_CLANG overrides the host clang (default: clang on PATH).
+kit=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+clang=${AIXKIT_CLANG:-clang}
+case $(basename "$0") in
+  *c++|*++) mode=--driver-mode=g++ ;;
+  *)        mode= ;;
+esac
+export AIXKIT_CLANG="$clang"
+exec "$clang" $mode --config="$kit/share/aixkit/powerpc64-ibm-aix.cfg" "$@"

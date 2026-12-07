@@ -1,0 +1,8 @@
+#!/bin/sh
+# aixkit binutils dispatcher: aix-ar, aix-nm, aix-objdump, ... -> GNU binutils (AIX target).
+# Defaults OBJECT_MODE to 32_64 so 64-bit objects are handled without -X flags,
+# matching how AIX's own tools are commonly configured.
+kit=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+tool=$(basename "$0"); tool=${tool#aix-}
+export OBJECT_MODE=${OBJECT_MODE:-32_64}
+exec "$kit/libexec/aixkit/binutils/bin/powerpc-ibm-aix7.2-$tool" "$@"

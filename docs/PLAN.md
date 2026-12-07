@@ -113,8 +113,12 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [ ] More ports: an GNU autoconf project, something using C++ (after libc++),
       networking (sockets: curl/openssl), a threaded server
 - [ ] `aix-ld`: skip the discovery link when no input can contain constructors
-- [ ] Shared libraries built with aixkit (`-shared`, `-bE`, `-bM:SRE`) loaded
-      and run on AIX
+- [x] Shared libraries built with aixkit (`-shared`, archive member
+      shr_64.o) imported at load time and via dlopen(RTLD_MEMBER) on AIX, with
+      library constructors (tests/runtime/shlib)
+- [ ] C++ across shared libraries: libc++ is static per module; a shared libc++
+      (under a name that does not clash with AIX's /usr/lib/libc++.a) is needed
+      for exceptions/RTTI across module boundaries
 - [ ] Gather more facts: `/usr/include/sys/*` specifics (ODM, perfstat, WLM)
 - [ ] Check against an independent source wherever possible (Go x/sys/unix,
       Rust libc)

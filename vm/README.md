@@ -21,18 +21,32 @@ tail -f private/vm/console.log   # console output
 - After "Creating boot image" the installer's reboot never completes under
   QEMU. Once the disk has been idle for several minutes, quit QEMU; the disk
   is complete. `private/vm/hdisk0.installed.qcow2` is a copy of that state.
-- First disk boot hangs at LED **0554** in the filesystem check. Fix, from
-  `vm/start.sh maint`: console 1, English 1, Maintenance 3, Access a Root
-  Volume Group 1, Continue 0, select the VG, then **2** (shell before mounting
-  filesystems, so no fsck runs). Then:
+- First disk boot stopped at LED **0554**. A verbose boot
+  (`AIXKIT_BOOTARGS='disk: -s verbose'`) showed the real cause: rc.boot's
+  `bootinfo -b` returned nothing ("UNKNOWN BOOTDISK") because the VM booted
+  via the SLOF alias `boot disk:`. `vm/run.sh` now sets the boot order with
+  QEMU `bootindex`, which gives AIX a real boot path.
+- Also applied before that diagnosis, following
+  github.com/mjsamp/AIX-on-qemu-ppc64 (reported to hang under QEMU TCG), and
+  left in place: 64-bit JFS2 helpers replaced by the 32-bit ones, and three
+  inittab entries disabled. From `vm/start.sh maint`:
+  console 1, English 1, Maintenance 3, Access a Root Volume Group 1,
+  Continue 0, select the VG, then **2** (shell before mounting, so no fsck).
 
   ```sh
   mount /dev/hd4 /mnt && mount /dev/hd2 /mnt/usr && mount /dev/hd9var /mnt/var
-  F=/mnt/sbin/helpers/jfs2/fsck64; cp $F $F.aixkit-orig
-  print "#!/bin/ksh" > $F; print "exit 0" >> $F
+  cd /mnt/sbin/helpers/jfs2
+  mv fsck64 fsck64.aixkit-orig;       ln -s /sbin/helpers/jfs2/fsck fsck64
+  mv logredo64 logredo64.aixkit-orig; ln -s /sbin/helpers/jfs2/logredo logredo64
+  cd /; cp /mnt/etc/inittab /mnt/etc/inittab.aixkit-orig
+  sed -e 's/^diagd:/:diagd:/' -e 's/^rcnfs:/:rcnfs:/' -e 's/^aso:/:aso:/' \
+      /mnt/etc/inittab.aixkit-orig > /mnt/etc/inittab   # unsupported / hangs
   umount /mnt/var; umount /mnt/usr; umount /mnt
   ```
 
-  (`printf`, `ls`, `chroot` are not available in that shell; binaries from the
-  mounted disk are killed.) The boot image contains `/sbin/helpers/jfs2/fsck`,
-  not `fsck64`, so no `bosboot` is needed for this fix.
+  `vm/expect.sh` automates the menu steps. In that shell `printf`, `ls` and
+  `chroot` are missing and binaries from the mounted disk are killed; `sed`,
+  `ln`, `mv`, `cp`, `grep`, `mount` work. The boot image only carries the
+  32-bit `fsck`/`logredo`, so no `bosboot` is needed.
+- Reported elsewhere: some AIX binaries (e.g. `ps`) segfault under QEMU;
+  `/usr/sysv/bin/ps` works.

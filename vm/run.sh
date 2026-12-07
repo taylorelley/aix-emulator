@@ -7,6 +7,7 @@
 # Serial console: private/vm/console.sock   (vm/console.py drives/logs it)
 # QEMU monitor:   private/vm/monitor.sock   (e.g. "change cd0 <iso>" to swap discs)
 # SSH (once configured in AIX): localhost:2222 -> VM port 22
+# Env: AIXKIT_CPU (default POWER8), AIXKIT_BOOTARGS (passed to the boot command)
 #
 # Everything here is IBM software, so state lives in private/vm (git-ignored).
 set -euo pipefail
@@ -20,26 +21,32 @@ mkdir -p "$vm"
 
 [[ -e "$disk" ]] || qemu-img create -f qcow2 "$disk" 20G >/dev/null
 
+# Boot order via QEMU bootindex, not an SLOF "boot disk:" alias: with the alias
+# AIX's `bootinfo -b` cannot resolve the boot device and rc.boot stops at LED
+# 0554 (UNKNOWN BOOTDISK).
 case $mode in
-  install|maint) boot=(-prom-env "boot-command=boot cdrom:") ; cd=("$iso1") ;;
-  disk)          boot=(-prom-env "boot-command=boot disk:")  ; cd=("$iso1") ;;
+  install|maint) hd_boot=2; cd_boot=1 ;;
+  disk)          hd_boot=1; cd_boot=2 ;;
   *) echo "unknown mode: $mode" >&2; exit 1 ;;
 esac
+cd=("$iso1")
+boot=()
+[[ -n "${AIXKIT_BOOTARGS:-}" ]] && boot=(-prom-env "boot-command=boot ${AIXKIT_BOOTARGS}")
 
 rm -f "$vm/console.sock" "$vm/monitor.sock"
 exec qemu-system-ppc64 \
   -name aix72 \
   -machine pseries,cap-htm=off,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken \
-  -cpu POWER8 -smp 4 -m 4096 \
+  -cpu "${AIXKIT_CPU:-POWER8}" -smp 4 -m 4096 \
   -nographic -nodefaults \
   -chardev socket,id=con0,path="$vm/console.sock",server=on,wait=off,logfile="$vm/console.raw.log" \
   -serial chardev:con0 \
   -monitor unix:"$vm/monitor.sock",server,nowait \
   -device spapr-vscsi,id=vscsi0 \
   -drive file="$disk",if=none,id=hd0,format=qcow2,cache=unsafe \
-  -device scsi-hd,bus=vscsi0.0,drive=hd0,scsi-id=0 \
+  -device scsi-hd,bus=vscsi0.0,drive=hd0,scsi-id=0,bootindex=$hd_boot \
   -drive file="${cd[0]}",if=none,id=cd0,media=cdrom,readonly=on \
-  -device scsi-cd,bus=vscsi0.0,drive=cd0,scsi-id=1 \
+  -device scsi-cd,bus=vscsi0.0,drive=cd0,scsi-id=1,bootindex=$cd_boot \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
   -device spapr-vlan,netdev=net0 \
   -prom-env "input-device=/vdevice/vty@71000000" \

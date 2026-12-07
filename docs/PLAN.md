@@ -14,7 +14,7 @@ Last updated: 2026-12-07.
 | Format tools (ISO, installp, BFF, AIX archives, XCOFF, inventories) | Done |
 | Private reference sysroot (`tools/mkref.sh`) | Done; links confined to the tree |
 | Toolchain wrapper (`aix-cc`, `aix-c++`, `aix-ld`, binutils) | Done: libpath, sysroot search, `-bcdtors` emulation |
-| Program entry `crt0_64.o` | Written to the documented contract; **not run yet** |
+| Program entry `crt0_64.o` | **Verified on AIX 7.2** (args, env, exit status, libc init) |
 | libc / libpthreads link stubs | Done; link interface identical to IBM's (4 linktests) |
 | Kernel millicode (absolute `XO` symbols) | Done |
 | libc static members | `string_64.o`, `setjmp_64.o` done; others missing |

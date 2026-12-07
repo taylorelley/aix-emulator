@@ -59,6 +59,18 @@ typedef union _G_fpos64_t {
 	double __align;
 } fpos_t;
 
+/* AIX stdio buffer flags in FILE._flag (measured; used by portable code such
+ * as gnulib that inspects AIX's public FILE fields) (aixkit). */
+#define _IOREAD   0x0001
+#define _IOWRT    0x0002
+#define _IOMYBUF  0x0008
+#define _IOEOF    0x0010
+#define _IOERR    0x0020
+#define _IORW     0x0080
+#define _IONOFD   0x0100
+#define _IOUNGETC 0x0200
+#define _IOCLOSE  0x0400
+
 extern FILE _iob[];
 
 #define stdin  (&_iob[0])

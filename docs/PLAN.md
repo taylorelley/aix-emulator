@@ -112,8 +112,11 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] Port and test real packages on the VM (tests/ports): zlib 1.4 (example,
       minigzip, 2 MB round trip), Lua 5.4.9 (official suite: final OK), SQLite
       3.55.0 autosetup cross-configure (WAL, 100k rows, integrity_check ok)
-- [ ] More ports: an GNU autoconf project, something using C++ (after libc++),
-      networking (sockets: curl/openssl), a threaded server
+- [x] GNU autoconf + gnulib project: GNU hello 2.12.3 cross-configured and run
+      on AIX (needed AIX's public FILE fields/_IO* flags and procinfo.h, which
+      gnulib uses on AIX; GNU-only extern variables undeclared)
+- [x] Sockets: tests/runtime/net.c (loopback TCP, getaddrinfo, poll) on AIX
+- [ ] More ports: a C++ project, OpenSSL/curl, a threaded server
 - [ ] `aix-ld`: skip the discovery link when no input can contain constructors
 - [x] Shared libraries built with aixkit (`-shared`, archive member
       shr_64.o) imported at load time and via dlopen(RTLD_MEMBER) on AIX, with

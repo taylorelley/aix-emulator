@@ -3,7 +3,7 @@
 
     undeclare.py apply LIST INCLUDE_DIR
 
-LIST: one function name per line ('#' comments). For every header in
+LIST: one function or extern-variable name per line ('#' comments). For every header in
 INCLUDE_DIR, each declaration statement of a listed function (from the start
 of the line that declares it to the terminating ';', parentheses balanced) is
 replaced by a comment, so that -- as with AIX's own headers -- using it is a
@@ -36,6 +36,15 @@ def statement_span(text, m):
     return None
 
 
+def extern_var_spans(text, names):
+    """Whole `extern ...;` statements that declare one of the named variables."""
+    for m in re.finditer(r'(?m)^[ \t]*extern\b[^;(){}]*;', text):
+        decl = m.group(0)
+        hit = [n for n in names if re.search(rf'\b{re.escape(n)}\b\s*(\[[^]]*\])?\s*[,;]', decl)]
+        if hit:
+            yield m.start(), m.end(), hit
+
+
 def apply(names, inc):
     rx = re.compile(r'\b(' + '|'.join(map(re.escape, sorted(names))) + r')\s*\(')
     removed = {}
@@ -59,7 +68,14 @@ def apply(names, inc):
                 changed = True
             if changed:
                 out.append(text[pos:])
-                open(p, 'w', encoding='utf-8', errors='surrogateescape').write(''.join(out))
+                text = ''.join(out)
+            spans = list(extern_var_spans(text, names))
+            for start, end, hit in reversed(spans):
+                text = text[:start] + f'/* {", ".join(hit)}: not provided by AIX (aixkit) */' + text[end:]
+                for n in hit:
+                    removed[n] = removed.get(n, 0) + 1
+            if changed or spans:
+                open(p, 'w', encoding='utf-8', errors='surrogateescape').write(text)
     missing = sorted(set(names) - set(removed))
     print(f'undeclare: removed {sum(removed.values())} declarations of {len(removed)} functions'
           + (f'; not found: {" ".join(missing)}' if missing else ''), file=sys.stderr)

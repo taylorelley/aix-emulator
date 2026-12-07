@@ -142,3 +142,11 @@ vhangup
 vmsplice
 vsyslog
 wcsftime_l
+# extern variables AIX does not provide
+authtype_names
+encrypt_names
+enctype_names
+slc_names
+program_invocation_name
+program_invocation_short_name
+optreset

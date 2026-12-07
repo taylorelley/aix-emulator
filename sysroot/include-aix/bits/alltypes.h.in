@@ -8,7 +8,8 @@
  * headers with tools/abicheck.py). Opaque types carry only size and alignment:
  * pthread_mutex_t 64, pthread_cond_t 48, pthread_rwlock_t 80,
  * pthread_barrier_t 40, pthread_once_t 72, pthread_spinlock_t 24 bytes;
- * sigset_t 32; FILE 88 (stdin is &_iob[0], so the size matters).
+ * sigset_t 32; FILE 88 with AIX's public fields (stdin is &_iob[0]; programs
+ * such as gnulib read _ptr/_base/_cnt/_flag directly on AIX).
  * Note: mkalltypes.sed needs "TYPEDEF <type> <name>;" with nothing after ';'.
  */
 #define _Addr long
@@ -54,7 +55,7 @@ TYPEDEF struct { long __opaque[3]; } pthread_spinlock_t;
 
 TYPEDEF struct __sigset_t { unsigned long __bits[4]; } sigset_t;
 
-STRUCT _IO_FILE { long __opaque[11]; };
+STRUCT _IO_FILE { unsigned char *_ptr; unsigned char *_base; unsigned char *_bufendp; char *__newbase; void *_lock; int _cnt; int _file; int __stdioid; short _flag; short _unused; long _unused1[4]; };
 TYPEDEF struct _IO_FILE FILE;
 
 TYPEDEF char * mbstate_t;

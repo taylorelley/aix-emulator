@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check that functions declared by the headers exist in the AIX libraries.
+"""Check that functions and extern variables declared by the headers exist in
+the AIX libraries.
 
     declcheck.py --sysroot SYSROOT [--headers a.h,b.h] [--libs DIR] [--out TSV]
 
@@ -58,7 +59,11 @@ def declared(sysroot, header):
         loc = loc.get('expansionLoc', loc)
         if loc.get('file'):            # clang only emits "file" when it changes
             cur = loc['file']
-        if node.get('kind') != 'FunctionDecl' or node.get('isImplicit'):
+        kind = node.get('kind')
+        if kind == 'VarDecl':
+            if node.get('storageClass') != 'extern':
+                continue             # extern objects only (e.g. program_invocation_name)
+        elif kind != 'FunctionDecl' or node.get('isImplicit'):
             continue
         if node.get('storageClass') == 'static' or node.get('inline'):
             continue

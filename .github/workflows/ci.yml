@@ -1,0 +1,50 @@
+name: ci
+
+# Builds the toolchain, open sysroot and C++ runtimes from scratch and checks
+# them against the committed ABI facts. Needs no IBM media and no AIX system
+# (runtime tests on AIX are run locally with vm/test.sh).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 cmake ninja-build python3-venv
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - name: Cache binutils (AIX target)
+        uses: actions/cache@v4
+        with:
+          path: build/toolchain
+          key: binutils-${{ runner.os }}-${{ hashFiles('tools/build-binutils.sh', 'tools/patches/binutils-*.patch') }}
+
+      - name: Build binutils
+        run: |
+          if [ ! -x build/toolchain/bin/powerpc-ibm-aix7.2-ld ]; then tools/build-binutils.sh; fi
+
+      - name: Build open sysroot and toolchain kit
+        run: |
+          tools/mksysroot.sh
+          tools/mkkit.sh
+
+      - name: Build libc++/libc++abi/libunwind
+        run: tools/build-libcxx.sh
+
+      - name: Offline checks (ABI facts, headers, runtime test build)
+        run: tools/check.sh
+
+      - name: Link conformance smoke test
+        run: |
+          export PATH="$PWD/build/aixkit/bin:$PATH"
+          printf '#include <stdio.h>\nint main(void){ puts("hi"); return 0; }\n' > /tmp/hi.c
+          aix-cc -O2 /tmp/hi.c -o /tmp/hi
+          python3 tools/xcoffdump.py /tmp/hi --imports

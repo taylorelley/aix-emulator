@@ -1,0 +1,17 @@
+--- bfd/coff-rs6000.c	2026-12-08 10:21:23.110082557 +1300
++++ bfd/coff-rs6000.c	2026-12-08 10:21:23.118620386 +1300
+@@ -3810,6 +3810,14 @@
+ 				    ? complain_overflow_signed
+ 				    : complain_overflow_bitfield);
+ 
++      /* aixkit: in 64-bit objects, 32-bit R_POS/R_NEG come in pairs that
++	 encode a label difference (e.g. clang jump-table entries).  Each half
++	 alone holds a full 64-bit address and cannot fit; only the combined
++	 value must, so do not check the halves for overflow.  */
++      if (xcoff64 && howto.bitsize == 32
++	  && (rel->r_type == R_POS || rel->r_type == R_NEG))
++	howto.complain_on_overflow = complain_overflow_dont;
++
+       /* symbol */
+       val = 0;
+       addend = 0;

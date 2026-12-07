@@ -12,6 +12,16 @@ tarball="$b/src/binutils-$ver.tar.xz"
 [[ -s "$tarball" ]] || curl -sSfL -o "$tarball" "https://ftp.gnu.org/gnu/binutils/binutils-$ver.tar.xz"
 [[ -d "$b/src/binutils-$ver" ]] || tar xf "$tarball" -C "$b/src"
 
+# aixkit patches (tools/patches/binutils-*.patch), applied once.
+for p in "$root"/tools/patches/binutils-*.patch; do
+  [[ -e "$p" ]] || continue
+  if patch -d "$b/src/binutils-$ver" -p0 -R --dry-run -s -f < "$p" >/dev/null 2>&1; then
+    continue                                   # already applied
+  fi
+  patch -d "$b/src/binutils-$ver" -p0 -s < "$p"
+  echo "applied $(basename "$p")"
+done
+
 cd "$b/binutils-aix"
 "../src/binutils-$ver/configure" --target=powerpc-ibm-aix7.2 --prefix="$b/toolchain" \
   --disable-gdb --disable-gdbserver --disable-sim --disable-gprofng \

@@ -100,8 +100,13 @@ checks (VM tests optional/manual), licence review of committed facts.
       (only update members are on TL4 media)
 
 ### Phase 3: Breadth
-- [ ] C++: libc++/libc++abi/libunwind for AIX (or link IBM's on target);
-      exceptions with XCOFF unwind tables
+- [x] C++: LLVM 18.1.8 libc++/libc++abi/libunwind built static for AIX
+      (tools/build-libcxx.sh); exceptions work on AIX (traceback-table
+      unwinding). AIX's own libc++.rte 16.1 is unusable with clang (no
+      __xlcxx_personality_v1). Needed: sys/debug.h, sys/localedef.h,
+      sys/pseg.h, AIX sigcontext/ucontext/__extctx, _IS* masks, integer NULL
+      in C++, features.h exposing POSIX under __STRICT_ANSI__, and two GNU ld
+      fixes (tools/patches)
 - [x] Port and test real packages on the VM (tests/ports): zlib 1.4 (example,
       minigzip, 2 MB round trip), Lua 5.4.9 (official suite: final OK), SQLite
       3.55.0 autosetup cross-configure (WAL, 100k rows, integrity_check ok)

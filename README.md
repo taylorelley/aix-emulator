@@ -4,8 +4,9 @@ Open-source toolset for building 64-bit AIX software on Linux, built clean-room
 from public documentation, permissively licensed open-source facts, and private
 study of licensed AIX 7.2 media for interoperability. See `docs/PROVENANCE.md`.
 
-Status: links valid XCOFF64 executables whose dynamic-link interface matches
-linking against IBM's libraries. **Nothing has been run on a real AIX system yet.**
+Status: C and C++ programs built on Linux run on AIX 7.2 (QEMU VM): the
+runtime suite (tests/runtime) passes, and zlib, Lua 5.4 (official test
+suite) and SQLite pass on AIX (tests/ports). See docs/PLAN.md.
 
 ## Quick start
 
@@ -13,11 +14,13 @@ linking against IBM's libraries. **Nothing has been run on a real AIX system yet
 tools/build-binutils.sh        # GNU binutils 2.47, AIX target -> build/toolchain
 tools/mksysroot.sh             # open sysroot -> build/sysroot
 tools/mkkit.sh                 # relocatable toolchain -> build/aixkit
+tools/build-libcxx.sh          # libc++/libc++abi/libunwind (static) into the sysroot
 export PATH=$PWD/build/aixkit/bin:$PATH
 aix-cc hello.c -o hello        # 64-bit AIX executable
+aix-c++ -std=c++17 app.cc -o app -lpthreads
 ```
 
-Requires clang (18+), python3, gcc/make (for binutils).
+Requires clang (18+), python3, gcc/make (for binutils), cmake (for libc++).
 
 ## Layout
 

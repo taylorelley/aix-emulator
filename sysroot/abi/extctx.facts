@@ -1,0 +1,11 @@
+# ext_ref.spec measured with clang --target=powerpc64-ibm-aix
+sizeof struct __extctx = 4096
+alignof struct __extctx = 8
+offsetof struct __extctx __extctx_magic = 4092
+offsetof struct __extctx __vmx = 16
+value __builtin_offsetof(struct __extctx, __vmx.__vr) = 16
+value sizeof(((struct __extctx *)0)->__vmx.__vr) = 512
+value __EXTCTX = 33554432
+value __EXTCTX_MAGIC = 1162040408
+offsetof ucontext_t __extctx = 672
+value RTLD_MEMBER = 262144

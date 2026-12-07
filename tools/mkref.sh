@@ -17,7 +17,7 @@ mkdir -p "$pkgs" "$sysroot"
 # Filesets that define the programming interface.
 filesets=(
   bos.adt.include bos.adt.lib bos.adt.libm bos.adt.syscalls
-  bos.rte bos.rte.libc bos.rte.libpthreads bos.rte.libs bos.mp64
+  bos.rte bos.rte.libc bos.rte.libpthreads bos.rte.libs bos.mp64 libc++.rte
   # bos.rte lives in the base "bos" image and carries the base libc.a and crt0.o;
   # the bos.rte.libc* .bff images on the disc are only update fragments.
 )

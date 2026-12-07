@@ -1,0 +1,21 @@
+--- bfd/coff-rs6000.c	2026-12-08 10:40:34.140132578 +1300
++++ bfd/coff-rs6000.c	2026-12-08 10:40:34.148875205 +1300
+@@ -3876,6 +3876,18 @@
+ 			      || (h->flags & XCOFF_DEF_DYNAMIC) != 0
+ 			      || (h->flags & XCOFF_IMPORT) != 0);
+ 		}
++
++	      /* aixkit: the only C_HIDEXT symbols given a hash entry are TOC
++		 entries (XMC_TC) merged into a global symbol's TOC entry (see
++		 xcoff_link_add_symbols).  A non-TOC relocation against such a
++		 csect, e.g. the R_POS half of `.vbyte 8, L..C1-TOC[TC0]' that
++		 clang emits for C++ exception type tables, refers to the TOC
++		 entry itself, not to the symbol it points to.  */
++	      if (sym->n_sclass == C_HIDEXT
++		  && h->toc_section != NULL
++		  && (h->flags & XCOFF_SET_TOC) == 0)
++		val = (h->toc_section->output_section->vma
++		       + h->toc_section->output_offset);
+ 	    }
+ 	}
+       else if (symndx != -1)

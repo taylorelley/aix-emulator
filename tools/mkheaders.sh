@@ -28,6 +28,16 @@ rm -rf "$out/structs"
 facts="$root/sysroot/abi/macros.facts"
 [[ -e "$facts" ]] && python3 -I "$root/tools/macrofacts.py" apply "$facts" "$out"
 
+# AIX defines NULL as an integer constant (0) in C++, and AIX-targeted C++
+# code relies on that (e.g. passing NULL as an integer); musl uses nullptr.
+grep -rl '^#define NULL nullptr' "$out" | xargs -r sed -i 's|^#define NULL nullptr$|#define NULL 0L /* AIX: integer null in C++ (aixkit) */|'
+
+# Drop Linux/glibc-only musl headers AIX does not have (include-aix/REMOVE).
+if [[ -e "$aix/REMOVE" ]]; then
+  grep -v '^#' "$aix/REMOVE" | while read -r h; do [[ -n "$h" ]] && rm -f "$out/$h"; done
+  rm -f "$out/REMOVE"
+fi
+
 arch_in="$out/bits/alltypes.h.in"
 sed -f "$musl/tools/mkalltypes.sed" "$arch_in" "$musl/include/alltypes.h.in" > "$out/bits/alltypes.h"
 rm -f "$out"/bits/*.in "$out"/alltypes.h.in

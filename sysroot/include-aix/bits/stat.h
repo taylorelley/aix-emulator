@@ -34,3 +34,8 @@ struct stat {
 	unsigned int st_padto_ll;
 	off_t st_size;
 };
+
+/* AIX names for the nanosecond parts (as AIX defines them for POSIX 2008). */
+#define st_atime_n st_atim.tv_nsec
+#define st_mtime_n st_mtim.tv_nsec
+#define st_ctime_n st_ctim.tv_nsec

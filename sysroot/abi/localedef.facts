@@ -1,0 +1,14 @@
+# localedef.spec measured with clang --target=powerpc64-ibm-aix
+value _ISSPACE = 512
+value _ISPRINT = 128
+value _ISCNTRL = 8
+value _ISUPPER = 1024
+value _ISLOWER = 64
+value _ISALPHA = 1
+value _ISDIGIT = 16
+value _ISPUNCT = 256
+value _ISXDIGIT = 2048
+value _ISBLANK = 4
+offsetof _LC_ctype_t mask = 80
+sizeof _LC_ctype_t = 144
+value __builtin_offsetof(__typeof__(*__lc_ctype_ptr), obj) = 0

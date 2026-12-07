@@ -1,0 +1,15 @@
+include <ctype.h>
+include <sys/localedef.h>
+value _ISSPACE
+value _ISPRINT
+value _ISCNTRL
+value _ISUPPER
+value _ISLOWER
+value _ISALPHA
+value _ISDIGIT
+value _ISPUNCT
+value _ISXDIGIT
+value _ISBLANK
+offsetof _LC_ctype_t mask
+sizeof _LC_ctype_t
+value __builtin_offsetof(__typeof__(*__lc_ctype_ptr), obj)

@@ -1,0 +1,42 @@
+# musl headers removed from the AIX header tree: they do not exist on AIX and
+# declare Linux/glibc-only interfaces that AIX libc does not provide. Keeping
+# them misleads configure scripts and __has_include checks (aixkit).
+elf.h
+err.h
+getopt.h
+ifaddrs.h
+lastlog.h
+libintl.h
+link.h
+netpacket/packet.h
+pty.h
+scsi/scsi.h
+scsi/scsi_ioctl.h
+scsi/sg.h
+shadow.h
+stdio_ext.h
+syscall.h
+sys/auxv.h
+sys/cachectl.h
+sys/epoll.h
+sys/eventfd.h
+sys/fanotify.h
+sys/fsuid.h
+sys/inotify.h
+sys/kd.h
+sys/klog.h
+sys/membarrier.h
+sys/mount.h
+sys/personality.h
+sys/prctl.h
+sys/quota.h
+sys/random.h
+sys/sendfile.h
+sys/signalfd.h
+sys/soundcard.h
+sys/swap.h
+sys/syscall.h
+sys/timerfd.h
+sys/timex.h
+sys/vt.h
+sys/xattr.h

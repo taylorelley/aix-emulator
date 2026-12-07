@@ -22,6 +22,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clangvals  # noqa: E402
+
 TARGET = 'powerpc64-ibm-aix'
 
 
@@ -68,19 +71,9 @@ def compile_values(sysroot, defines, includes, exprs, work):
                         src, '-o', asm], capture_output=True, text=True)
     if r.returncode != 0:
         return None, r.stderr
-    vals, on = [], False
-    for line in open(asm):
-        if re.match(r'^(__abicheck:|\s*\.csect\s+__abicheck\[RW\])', line):
-            on = True
-            continue
-        if on:
-            m = re.match(r'^\s*\.vbyte\s+8,\s*(-?(?:0x)?[0-9a-fA-F]+)', line)
-            if not m:
-                if vals:
-                    break
-                continue
-            v = int(m.group(1), 0)
-            vals.append(v - (1 << 64) if v >= 1 << 63 else v)
+    vals = clangvals.read_values(asm, len(exprs))
+    if vals is None:
+        return None, 'could not read values from assembly'
     return vals, None
 
 

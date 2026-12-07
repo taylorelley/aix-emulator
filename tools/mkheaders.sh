@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Assemble AIX C headers into OUT (default build/sysroot/usr/include):
+#   1. musl include/                         (third_party/musl, pristine)
+#   2. musl arch/generic/bits, then arch/powerpc64/bits
+#   3. sysroot/include-aix/                  (AIX overlay: our files and modified copies)
+#      then sysroot/abi/macros.facts values applied to every #define
+#   4. bits/alltypes.h generated with musl's mkalltypes.sed from the overlay's
+#      bits/alltypes.h.in if present, else powerpc64's
+#   tools/mkheaders.sh [OUT]
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+musl="$root/third_party/musl"
+aix="$root/sysroot/include-aix"
+out=${1:-$root/build/sysroot/usr/include}
+
+rm -rf "$out"
+mkdir -p "$out/bits"
+cp -a "$musl/include/." "$out/"
+cp -a "$musl/arch/generic/bits/." "$out/bits/"
+cp -a "$musl/arch/powerpc64/bits/." "$out/bits/"
+# Hand-written overlay files, then AIX values for musl's macros (measured facts),
+# applied to the whole tree so overlay copies of musl headers get them too.
+[[ -d "$aix" ]] && cp -a "$aix/." "$out/"
+facts="$root/sysroot/abi/macros.facts"
+[[ -e "$facts" ]] && python3 -I "$root/tools/macrofacts.py" apply "$facts" "$out"
+
+arch_in="$out/bits/alltypes.h.in"
+sed -f "$musl/tools/mkalltypes.sed" "$arch_in" "$musl/include/alltypes.h.in" > "$out/bits/alltypes.h"
+rm -f "$out"/bits/*.in "$out"/alltypes.h.in
+echo "headers: $out ($(find "$out" -name '*.h' | wc -l) files)"

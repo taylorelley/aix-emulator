@@ -9,7 +9,7 @@
 #                                     <member>.c       -> static member
 #   usr/lib/libgcc.a, libgcc_s.a    empty until compiler-rt builtins are built
 #   usr/lib/libm.a                  empty until an open libm is built (AIX libm is static)
-#   usr/include                     from sysroot/include (when present)
+#   usr/include                     tools/mkheaders.sh (musl headers adapted to AIX)
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,5 +54,5 @@ for lib in libgcc libgcc_s libm; do   # placeholders until open builds exist
 done
 
 rm -rf "$out/.work"
-[[ -d "$src/include" ]] && cp -a "$src/include/." "$out/usr/include/"
+"$root/tools/mkheaders.sh" "$out/usr/include" >/dev/null 2>&1   # musl + AIX overlay + facts
 echo "open sysroot: $out"

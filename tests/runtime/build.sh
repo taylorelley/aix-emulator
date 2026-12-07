@@ -7,5 +7,6 @@ aix-cc  -O1 "$here/args.c"    -o "$out/args"
 aix-cc  -O1 "$here/libc.c"    -o "$out/libc"
 aix-c++ -O1 -fno-exceptions -nostdlib++ "$here/ctors.cc" -o "$out/ctors"
 aix-cc  -O1 "$here/threads.c" -o "$out/threads" -lpthreads
+aix-cc  -O2 -Wall "$here/headers.c" -o "$out/headers" -lpthreads   # real <stdio.h> etc.
 cp "$here/run-on-aix.sh" "$out/"
 ls "$out"

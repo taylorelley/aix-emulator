@@ -8,7 +8,7 @@
 #                                     <member>.exports -> link-only stub shared member
 #                                     <member>.c       -> static member
 #   usr/lib/libgcc.a, libgcc_s.a    empty until compiler-rt builtins are built
-#   usr/lib/libm.a                  empty until an open libm is built (AIX libm is static)
+#   usr/lib/libm.a                  static, from musl src/math (tools/build-libm.sh)
 #   usr/include                     tools/mkheaders.sh (musl headers adapted to AIX)
 set -euo pipefail
 
@@ -20,6 +20,8 @@ cc=(clang --target=powerpc64-ibm-aix -O1 -c)
 
 rm -rf "$out"
 mkdir -p "$out/usr/lib" "$out/usr/include" "$out/.work"
+
+"$root/tools/mkheaders.sh" "$out/usr/include" >/dev/null 2>&1   # musl + AIX overlay + facts
 
 for f in "$src"/crt/*.c; do
   "${cc[@]}" "$f" -o "$out/usr/lib/$(basename "${f%.c}").o"
@@ -49,10 +51,11 @@ for dir in "$src"/libs/*/; do
   echo "  $archive: $(cd "$work" && ls | tr '\n' ' ')"
 done
 
-for lib in libgcc libgcc_s libm; do   # placeholders until open builds exist
+"$root/tools/build-libm.sh" "$out/usr/lib/libm.a" | sed 's/^/  /'
+
+for lib in libgcc libgcc_s; do   # placeholders until compiler-rt builtins are built
   [[ -e "$out/usr/lib/$lib.a" ]] || "$tc-ar" -X64 rc "$out/usr/lib/$lib.a"
 done
 
 rm -rf "$out/.work"
-"$root/tools/mkheaders.sh" "$out/usr/include" >/dev/null 2>&1   # musl + AIX overlay + facts
 echo "open sysroot: $out"

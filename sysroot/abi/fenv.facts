@@ -1,0 +1,13 @@
+# fenv.spec measured with clang --target=powerpc64-ibm-aix
+sizeof fenv_t = 20
+sizeof fexcept_t = 4
+value FE_TONEAREST = 1
+value FE_DOWNWARD = 3
+value FE_UPWARD = 2
+value FE_TOWARDZERO = 0
+value FE_INEXACT = 33554432
+value FE_DIVBYZERO = 67108864
+value FE_UNDERFLOW = 134217728
+value FE_OVERFLOW = 268435456
+value FE_INVALID = 536870912
+value FE_ALL_EXCEPT = 1040187392

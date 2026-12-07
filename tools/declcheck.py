@@ -38,7 +38,7 @@ def provided():
                 member = line[:-1]
                 continue
             p = line.split()
-            if len(p) == 3 and p[1] in 'TD' and not p[2].startswith('.'):
+            if len(p) == 3 and p[1] in 'TDWV' and not p[2].startswith('.'):
                 have.setdefault(p[2], f'{os.path.basename(lib)}({member}) static')
     return have
 

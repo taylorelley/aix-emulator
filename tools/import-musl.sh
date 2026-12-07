@@ -25,6 +25,10 @@ cp -a "$m/arch/generic" "$dst/arch/generic"
 cp -a "$m/arch/powerpc64" "$dst/arch/powerpc64"   # closest musl arch: big-endian-capable LP64 PowerPC
 mkdir -p "$dst/tools" && cp "$m/tools/mkalltypes.sed" "$dst/tools/"
 cp "$m/COPYRIGHT" "$m/VERSION" "$dst/"
-find "$dst/arch" -type f ! -path '*/bits/*' -delete   # headers only (drop asm, atomic, syscall arch code)
+# Sources needed for libm (src/math, its internal headers, powerpc64 overrides).
+mkdir -p "$dst/src"
+cp -a "$m/src/math" "$m/src/complex" "$m/src/internal" "$m/src/include" "$dst/src/"
+find "$dst/src/math" -mindepth 1 -maxdepth 1 -type d ! -name powerpc64 -exec rm -rf {} +
+find "$dst/arch" -type f ! -path '*/bits/*' ! -name '*.h' -delete   # drop asm/syscall arch code
 find "$dst/arch" -type d -empty -delete
 echo "musl $ver headers -> $dst ($(find "$dst" -type f | wc -l) files)"

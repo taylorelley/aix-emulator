@@ -60,3 +60,15 @@ tail -f private/vm/console.log   # console output
   32-bit `fsck`/`logredo`, so no `bosboot` is needed.
 - Reported elsewhere: some AIX binaries (e.g. `ps`) segfault under QEMU;
   `/usr/sysv/bin/ps` works.
+
+## After the first disk boot
+
+- Terminal type `vt100`; accept the license and software maintenance
+  agreements (done with the user's approval); exit the Installation Assistant.
+- Network (QEMU user net): `mktcpip -h aixvm -a 10.0.2.15 -m 255.255.255.0
+  -i en0 -g 10.0.2.2 -A no -s`. sshd is active by default.
+- Root SSH key: `private/vm/id_ed25519` (appended to `/.ssh/authorized_keys`
+  via the console); host `127.0.0.1:2222`.
+- `vm/test.sh` builds `tests/runtime`, copies it to the VM and runs it.
+- Login prints rpm "db4 error(22)" messages (known issue with the AIX
+  Toolbox rpm database under QEMU); harmless for our tests.

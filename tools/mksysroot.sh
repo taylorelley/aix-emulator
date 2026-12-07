@@ -39,7 +39,7 @@ for dir in "$src"/libs/*/; do
   for c in "$dir"*.c; do
     [[ -e "$c" ]] || continue
     member=$(basename "${c%.c}").o
-    "${cc[@]}" "$c" -o "$work/$member"
+    "${cc[@]}" -ffreestanding "$c" -o "$work/$member"
     members+=("$work/$member")
   done
   # Main shared members (shr*.o) first, as in AIX archives: member order decides

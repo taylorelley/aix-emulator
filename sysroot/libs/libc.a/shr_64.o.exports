@@ -469,20 +469,20 @@ _system_configuration UA
 _system_TB_config UA
 sdl2idx_page UA
 tod UA
-___memcmp64 XO
-___strstr64 XO
-___memccpy64 XO
-___strcmp64 XO
-___bzero64 XO
-___memset64 XO
-___strlen64 XO
-___memmove64 XO
-___memcpy64 XO
-___fill64 XO
-___strcpy64 XO
-getmtime_ns XO
-thread_cputime_fast XO
-_nx_crb_send64 XO
+___memcmp64 XO 0xd200
+___strstr64 XO 0xd600
+___memccpy64 XO 0xda00
+___strcmp64 XO 0xde00
+___bzero64 XO 0xe800
+___memset64 XO 0xe808
+___strlen64 XO 0xee00
+___memmove64 XO 0xf400
+___memcpy64 XO 0xf400
+___fill64 XO 0xfa00
+___strcpy64 XO 0xfe00
+getmtime_ns XO 0x11600
+thread_cputime_fast XO 0x11680
+_nx_crb_send64 XO 0x8780
 shm_open SV3264
 shm_unlink SV3264
 mq_close SV3264
@@ -595,9 +595,9 @@ max_history_size DS
 salt_len DS
 utrchook64 SV64
 kpatch SV64
-ukeyset_activate XO
-cpu_context_barrier XO
-cpu_speculation_barrier XO
+ukeyset_activate XO 0x8000
+cpu_context_barrier XO 0x8980
+cpu_speculation_barrier XO 0x8a00
 _C_locale RW
 __method_tbl RW
 _libc_lock_funcs RW

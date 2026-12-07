@@ -94,7 +94,7 @@ def loader(data):
             else:
                 name = e[:8].rstrip(b'\0').decode('latin1')
             value, scnum, smtype, smclas, ifile, _ = struct.unpack('>IhBBII', e[8:])
-        syms.append({'name': name, 'type': smtype, 'class': XMC.get(smclas, str(smclas)),
+        syms.append({'name': name, 'type': smtype, 'class': XMC.get(smclas, str(smclas)), 'value': value,
                      'ifile': ids[ifile] if smtype & L_IMPORT and ifile < len(ids) else None,
                      'weak': bool(smtype & L_WEAK)})
     return is64, ids, syms
@@ -108,7 +108,9 @@ def main(argv):
     imports = [s for s in syms if s['type'] & L_IMPORT]
     if '--exports' in argv:
         for s in exports:
-            print(f"{s['name']} {s['class']}{' weak' if s['weak'] else ''}")
+            # XO = absolute address (e.g. kernel millicode): the address is part of the ABI.
+            addr = f" {s['value']:#x}" if s['class'] == 'XO' else ''
+            print(f"{s['name']} {s['class']}{addr}{' weak' if s['weak'] else ''}")
     elif '--imports' in argv:
         by = {}
         for s in imports:

@@ -22,6 +22,9 @@ cp -a "$musl/arch/powerpc64/bits/." "$out/bits/"
 # Hand-written overlay files, then AIX values for musl's macros (measured facts),
 # applied to the whole tree so overlay copies of musl headers get them too.
 [[ -d "$aix" ]] && cp -a "$aix/." "$out/"
+# AIX struct layouts replace musl's definitions (sysroot/include-aix/structs, not copied as headers).
+rm -rf "$out/structs"
+[[ -d "$aix/structs" ]] && python3 -I "$root/tools/structfacts.py" apply "$aix/structs" "$out"
 facts="$root/sysroot/abi/macros.facts"
 [[ -e "$facts" ]] && python3 -I "$root/tools/macrofacts.py" apply "$facts" "$out"
 

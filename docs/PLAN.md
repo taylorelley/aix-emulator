@@ -51,8 +51,9 @@ checks (VM tests optional/manual), licence review of committed facts.
 
 ### Phase 1: VM and runtime verification
 - [ ] Finish the install; boot from `hdisk0` (`vm/run.sh disk`)
-- [ ] If the boot hangs at `fsck64`, apply the maintenance-mode workaround and
-      record it in `vm/`
+- [x] Boot hung at LED 0554 (fsck64): replaced /sbin/helpers/jfs2/fsck64 with
+      `exit 0` from maintenance mode (shell before mounting; original kept as
+      fsck64.aixkit-orig); see vm/README.md
 - [ ] Check first-boot device configuration: disk, console, `ent0` virtual
       Ethernet (the install reported generic virtual-device filesets missing)
 - [ ] Configure networking (QEMU user net) and sshd; key-based login; host
@@ -66,10 +67,9 @@ checks (VM tests optional/manual), licence review of committed facts.
       disposable overlay
 
 ### Phase 2: C runtime
-- [ ] libm: build `libm.a` (static, as on AIX) from musl `src/math` (MIT);
-      check against `math.h` declarations (271 currently missing)
-- [ ] Compiler runtime: build compiler-rt builtins for `powerpc64-ibm-aix`
-      as `libgcc.a`, or switch the driver to `-rtlib=compiler-rt`
+- [x] libm: static `libm.a` from musl `src/math` + `src/complex`, AIX fenv
+      (math.h/complex.h/fenv.h fully provided)
+- [x] Compiler runtime: compiler-rt 18.1.8 builtins as `libgcc.a`
 - [ ] Remaining libc static members: `fstab_64`, `itrunc_64`, `longjmp_64`
       (already covered by setjmp?), `vsaveres_64`; confirm what clang emits
       calls to (e.g. `_savegpr*` / vector save/restore)
@@ -77,12 +77,15 @@ checks (VM tests optional/manual), licence review of committed facts.
       run `tools/declcheck.py` and sort the 560 "missing" into: provide in a
       static member / AIX lacks it (hide behind a feature macro) / Linux-only
 - [ ] Resolve the 7 remaining macro differences (`RES_*` in resolv.h)
-- [ ] Measure `PTHREAD_*_INITIALIZER` byte patterns and match them in
-      `pthread.h`
-- [ ] Struct layout pass beyond `stat`: `dirent`, `sockaddr*` (AIX `sa_len`),
-      `sigaction`, `siginfo_t`, `ucontext`, `termios`, `rlimit`, `tm`, `utsname`,
-      `passwd`/`group`, `iovec`, `msghdr`, `timeval`, `pollfd`, `statvfs`
-- [ ] Generate struct specs automatically (all musl structs x all members)
+- [x] Measure `PTHREAD_*_INITIALIZER` byte patterns and match them in
+      `pthread.h` (tools/initcheck.py, 4/4)
+- [x] Struct layout pass (tools/structscan.py, structgen.py, structfacts.py):
+      40 named structs differed; 31 now AIX layout (sockaddr family, dirent,
+      sigaction, termios, tm, utsname, addrinfo, flock, lconv, sigevent, IPC...)
+- [ ] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
+      __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo
+- [ ] Typedef'd anonymous structs are not scanned yet: siginfo_t, stack_t,
+      ucontext_t/mcontext_t, fd_set, glob_t, regex_t, div_t, posix_spawn*_t
 - [ ] Hide declarations that AIX lacks rather than fail at link time (decide
       policy)
 - [ ] More libraries: export lists and stubs for libcrypt, libdl/`dlopen` (in

@@ -55,10 +55,12 @@ extern "C" {
 #define PTHREAD_PROCESS_SHARED 1
 
 
-#define PTHREAD_MUTEX_INITIALIZER {{{0}}}
-#define PTHREAD_RWLOCK_INITIALIZER {{{0}}}
-#define PTHREAD_COND_INITIALIZER {{{0}}}
-#define PTHREAD_ONCE_INIT 0
+/* AIX static initializers are not all-zero: each carries the value 2 in one
+ * 8-byte slot (measured, sysroot/abi/pthread-init.facts) (aixkit). */
+#define PTHREAD_MUTEX_INITIALIZER {{ 0, 2 }}
+#define PTHREAD_RWLOCK_INITIALIZER {{ 2 }}
+#define PTHREAD_COND_INITIALIZER {{ 0, 0, 0, 0, 2 }}
+#define PTHREAD_ONCE_INIT {{ 0, 0, 0, 0, 0, 2 }}
 
 
 #define PTHREAD_CANCEL_ENABLE 0

@@ -9,6 +9,7 @@ aix-c++ -O1 -fno-exceptions -nostdlib++ "$here/ctors.cc" -o "$out/ctors"
 aix-cc  -O1 "$here/threads.c" -o "$out/threads" -lpthreads
 aix-cc  -O2 -Wall "$here/jmp.c" -o "$out/jmp"
 aix-cc  -O2 -Wall "$here/math.c" -o "$out/math" -lm
+aix-cc  -O2 -Wall "$here/int128.c" -o "$out/int128"
 aix-cc  -O2 -Wall "$here/headers.c" -o "$out/headers" -lpthreads   # real <stdio.h> etc.
 cp "$here/run-on-aix.sh" "$out/"
 ls "$out"

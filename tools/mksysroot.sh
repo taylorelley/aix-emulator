@@ -7,7 +7,7 @@
 #   usr/lib/<archive>               for each sysroot/libs/<archive>/:
 #                                     <member>.exports -> link-only stub shared member
 #                                     <member>.c       -> static member
-#   usr/lib/libgcc.a, libgcc_s.a    empty until compiler-rt builtins are built
+#   usr/lib/libgcc.a                LLVM compiler-rt builtins (tools/build-compiler-rt.sh); libgcc_s.a empty
 #   usr/lib/libm.a                  static, from musl src/math (tools/build-libm.sh)
 #   usr/include                     tools/mkheaders.sh (musl headers adapted to AIX)
 set -euo pipefail
@@ -53,9 +53,7 @@ done
 
 "$root/tools/build-libm.sh" "$out/usr/lib/libm.a" | sed 's/^/  /'
 
-for lib in libgcc libgcc_s; do   # placeholders until compiler-rt builtins are built
-  [[ -e "$out/usr/lib/$lib.a" ]] || "$tc-ar" -X64 rc "$out/usr/lib/$lib.a"
-done
+"$root/tools/build-compiler-rt.sh" "$out" | sed 's/^/  /'   # libgcc.a = compiler-rt builtins
 
 rm -rf "$out/.work"
 echo "open sysroot: $out"

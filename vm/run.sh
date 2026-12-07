@@ -7,7 +7,8 @@
 # Serial console: private/vm/console.sock   (vm/console.py drives/logs it)
 # QEMU monitor:   private/vm/monitor.sock   (e.g. "change cd0 <iso>" to swap discs)
 # SSH (once configured in AIX): localhost:2222 -> VM port 22
-# Env: AIXKIT_CPU (default POWER8), AIXKIT_BOOTARGS (passed to the boot command)
+# Env: AIXKIT_CPU (default POWER8), AIXKIT_BOOTARGS (passed to the boot command),
+#      AIXKIT_QEMU (QEMU binary), AIXKIT_DISK_ID (stable vSCSI disk id)
 #
 # Everything here is IBM software, so state lives in private/vm (git-ignored).
 set -euo pipefail
@@ -33,8 +34,17 @@ cd=("$iso1")
 boot=()
 [[ -n "${AIXKIT_BOOTARGS:-}" ]] && boot=(-prom-env "boot-command=boot ${AIXKIT_BOOTARGS}")
 
+# Prefer the AIX-capable QEMU build (vm/build-qemu.sh). Its scsi-hd property
+# x-aix-vscsi-id gives the disk the stable INQUIRY unique_id AIX needs to find
+# its boot disk again after install; stock QEMU stops at LED 0554.
+qemu=${AIXKIT_QEMU:-$root/build/qemu-aix/dist/bin/qemu-system-ppc64}
+[[ -x "$qemu" ]] || qemu=qemu-system-ppc64
+disk_id=""
+"$qemu" -device scsi-hd,help 2>/dev/null | grep -q x-aix-vscsi-id && \
+  disk_id=",x-aix-vscsi-id=${AIXKIT_DISK_ID:-AIXKIT-HDISK0}"
+
 rm -f "$vm/console.sock" "$vm/monitor.sock"
-exec qemu-system-ppc64 \
+exec "$qemu" \
   -name aix72 \
   -machine pseries,cap-htm=off,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken \
   -cpu "${AIXKIT_CPU:-POWER8}" -smp 4 -m 4096 \
@@ -44,7 +54,7 @@ exec qemu-system-ppc64 \
   -monitor unix:"$vm/monitor.sock",server,nowait \
   -device spapr-vscsi,id=vscsi0 \
   -drive file="$disk",if=none,id=hd0,format=qcow2,cache=unsafe \
-  -device scsi-hd,bus=vscsi0.0,drive=hd0,scsi-id=0,bootindex=$hd_boot \
+  -device scsi-hd,bus=vscsi0.0,drive=hd0,scsi-id=0,bootindex=$hd_boot$disk_id \
   -drive file="${cd[0]}",if=none,id=cd0,media=cdrom,readonly=on \
   -device scsi-cd,bus=vscsi0.0,drive=cd0,scsi-id=1,bootindex=$cd_boot \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \

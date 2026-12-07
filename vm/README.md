@@ -1,5 +1,9 @@
 # AIX test VM
 
+**Use the AIX-capable QEMU** (`vm/build-qemu.sh`, no root needed); `vm/run.sh`
+picks it up automatically and gives the disk a stable `x-aix-vscsi-id`. With
+stock QEMU the install succeeds but disk boot stops at LED 0554 (see below).
+
 QEMU `pseries` (POWER8, TCG) running AIX 7.2 from the user's licensed media.
 All VM state (disk image, logs) lives in `private/vm/`, never in git.
 
@@ -25,7 +29,13 @@ tail -f private/vm/console.log   # console output
   (`AIXKIT_BOOTARGS='disk: -s verbose'`) showed the real cause: rc.boot's
   `bootinfo -b` returned nothing ("UNKNOWN BOOTDISK") because the VM booted
   via the SLOF alias `boot disk:`. `vm/run.sh` now sets the boot order with
-  QEMU `bootindex`, which gives AIX a real boot path.
+  QEMU `bootindex`, which gives AIX a real boot path. That was not enough:
+  the trace showed `cfgscsidisk -l hdisk0` failing with 0514-077 "No paths
+  found" (MPIO). Root cause: stock QEMU's scsi-hd does not return the
+  INQUIRY unique_id (vendor bytes 96..254) that AIX's vdisk method uses to
+  restore its MPIO path, so the path recorded at install never matches again.
+  `savebase`/`bosboot` from maintenance mode do not help. Fixed by the
+  patched QEMU's `x-aix-vscsi-id`, which must be set from install onwards.
 - Also applied before that diagnosis, following
   github.com/mjsamp/AIX-on-qemu-ppc64 (reported to hang under QEMU TCG), and
   left in place: 64-bit JFS2 helpers replaced by the 32-bit ones, and three

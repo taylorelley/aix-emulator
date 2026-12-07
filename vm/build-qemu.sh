@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # Build the AIX-capable QEMU fork (github.com/spuhpointer/qemu, branch
-# aix73-papr; QEMU v11.1.3 + AIX fixes, GPL-2.0) locally into build/qemu-aix.
-# Needed because stock QEMU's scsi-hd lacks the INQUIRY unique_id AIX's vdisk
-# method reads (bytes 96..254), so AIX's MPIO path is lost after install and
-# disk boot stops at LED 0554; the fork adds scsi-hd x-aix-vscsi-id=<ID>. It
-# also fixes a vSCSI DMA offset overflow that corrupts 256 KiB transfers.
+# aix73-papr; QEMU v11.1.3 + AIX fixes, GPL-2.0) locally into
+# build/qemu-aix/dist. vm/run.sh uses it automatically when present.
 #
-# Debian/Ubuntu build deps:
-#   sudo apt install ninja-build libpixman-1-dev libslirp-dev libgnutls28-dev \
-#        device-tree-compiler python3-tomli
-#   vm/build-qemu.sh
+# Why: stock QEMU's scsi-hd lacks the INQUIRY unique_id AIX's vdisk method
+# reads (bytes 96..254), so AIX loses its MPIO path after install and disk boot
+# stops at LED 0554. The fork adds scsi-hd x-aix-vscsi-id=<ID>, and fixes a
+# vSCSI DMA offset overflow that corrupts 256 KiB transfers.
+#
+# No root needed: ninja/meson come from a local venv, and slirp/dtc fall back
+# to QEMU's own subprojects when the system libraries are absent.
+# Needs: git, a C toolchain, python3-venv, glib2 development files.
 set -euo pipefail
 
 commit=0a73cf34f674bcca1b773794a6c6194363fbef3e
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/build/qemu-aix"
+venv="$root/build/pyenv"
 
 if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"
@@ -25,5 +27,13 @@ if [[ "$(git -C "$src" rev-parse -q --verify HEAD 2>/dev/null)" != "$commit" ]];
   git -C "$src" checkout -q --detach "$commit"
 fi
 
-JOBS=${JOBS:-$(nproc)} "$src/contrib/aix73/build-qemu.sh"
+[[ -x "$venv/bin/ninja" ]] || { python3 -m venv "$venv"; "$venv/bin/pip" install -q ninja meson tomli; }
+export PATH="$venv/bin:$PATH"
+
+mkdir -p "$src/build"
+cd "$src/build"
+../configure --python="$venv/bin/python" --prefix="$src/dist" --target-list=ppc64-softmmu \
+  --enable-slirp --disable-gnutls --disable-pixman --enable-zstd \
+  --disable-docs --disable-tools --disable-werror > ../configure.out
+make -j"$(nproc)" install > ../make.out
 "$src/dist/bin/qemu-system-ppc64" --version | head -1

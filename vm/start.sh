@@ -9,7 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 vm="$root/private/vm"
 mkdir -p "$vm"
 
-if pgrep -f '^qemu-system-ppc64 -name aix72' >/dev/null; then
+if pgrep -x qemu-system-ppc >/dev/null; then   # process name, truncated to 15 chars
   echo "VM already running" >&2; exit 1
 fi
 echo "=== vm/start.sh $mode $(date) ===" >> "$vm/console.log"

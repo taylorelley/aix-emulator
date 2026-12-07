@@ -84,8 +84,10 @@ checks (VM tests optional/manual), licence review of committed facts.
       sigaction, termios, tm, utsname, addrinfo, flock, lconv, sigevent, IPC...)
 - [ ] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
       __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo
-- [ ] Typedef'd anonymous structs are not scanned yet: siginfo_t, stack_t,
-      ucontext_t/mcontext_t, fd_set, glob_t, regex_t, div_t, posix_spawn*_t
+- [x] Typedef'd structs and common types (sysroot/abi/typedefs.spec, 52/54):
+      siginfo_t (flat AIX fields), stack_t, fd_set, glob_t, regex_t, wordexp_t,
+      posix_spawn*_t, sem_t (int), fpos_t (long), msghdr, cmsghdr, rusage
+- [ ] ucontext_t / mcontext_t (AIX embeds struct __jmpbuf; hand work)
 - [ ] Hide declarations that AIX lacks rather than fail at link time (decide
       policy)
 - [ ] More libraries: export lists and stubs for libcrypt, libdl/`dlopen` (in

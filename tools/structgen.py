@@ -88,13 +88,26 @@ def gen(sysroot, header, names):
             TYPEDEFS[n['name']] = ty.get('desugaredQualType', ty['qualType'])
     recs = {n['name']: n for n in tree.get('inner', [])
             if n.get('kind') == 'RecordDecl' and n.get('name') and n.get('completeDefinition')}
+    by_id = {n['id']: n for n in tree.get('inner', []) if n.get('kind') == 'RecordDecl'}
+    typedef_recs = {}
+    for n in tree.get('inner', []):
+        if n.get('kind') != 'TypedefDecl':
+            continue
+        for ch in n.get('inner', []):
+            owned = ch.get('ownedTagDecl') or {}
+            if owned.get('id') in by_id and by_id[owned['id']].get('completeDefinition'):
+                typedef_recs[n['name']] = by_id[owned['id']]
     out = []
     for name in names:
         rec = recs.get(name)
+        typedef = False
+        if not rec and name in typedef_recs:
+            rec, typedef = typedef_recs[name], True
         if not rec:
             out.append(f'/* struct {name}: not defined by {header} on AIX */')
             continue
-        lines = [f'struct {name} {{']
+        kw = rec.get('tagUsed', 'struct')
+        lines = [f'typedef {kw} {{' if typedef else f'{kw} {name} {{']
         for f in rec.get('inner', []):
             if f.get('kind') != 'FieldDecl':
                 continue
@@ -106,7 +119,7 @@ def gen(sysroot, header, names):
             base, arr = spell(qt, fname)
             decl = base if arr is None else f'{base} {fname}{arr}'
             lines.append(f'\t{decl};')
-        lines.append('};')
+        lines.append(f'}} {name};' if typedef else '};')
         out.append('\n'.join(lines))
     return '\n\n'.join(out)
 

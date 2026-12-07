@@ -13,7 +13,33 @@ import re
 import sys
 
 
-def find_block(text, name):
+def match_brace(text, i):
+    depth = 0
+    while i < len(text):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def find_typedef_block(text, name):
+    for m in re.finditer(r'(?m)^typedef (struct|union)\b[^{;]*{', text):
+        end = match_brace(text, m.end() - 1)
+        if end is None:
+            continue
+        t = re.match(rf'\s*{re.escape(name)}\s*;', text[end + 1:])
+        if t:
+            return m.start(), end + 1 + t.end()
+    return None
+
+
+def find_block(text, name, body=''):
+    if body.lstrip().startswith('typedef'):
+        return find_typedef_block(text, name)
     m = re.search(rf'(?m)^struct {re.escape(name)}\s*{{', text)
     if not m:
         return None
@@ -44,7 +70,7 @@ def apply(sdir, inc):
         for name, body in defs.items():
             if name in done:
                 continue
-            blk = find_block(text, name)
+            blk = find_block(text, name, body)
             if blk:
                 text = text[:blk[0]] + f'/* AIX layout (aixkit, sysroot/include-aix/structs/{name}.h) */\n' + body + text[blk[1]:]
                 done.add(name)

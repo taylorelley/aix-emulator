@@ -187,11 +187,10 @@ struct sigevent {
 #define SIGEV_THREAD 2
 #define SIGEV_THREAD_ID 4
 
-int __libc_current_sigrtmin(void);
-int __libc_current_sigrtmax(void);
 
-#define SIGRTMIN  (__libc_current_sigrtmin())
-#define SIGRTMAX  (__libc_current_sigrtmax())
+/* AIX: real-time signal range is fixed (aixkit, measured). */
+#define SIGRTMIN  50
+#define SIGRTMAX  57
 
 int kill(pid_t, int);
 

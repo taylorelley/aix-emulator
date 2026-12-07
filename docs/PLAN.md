@@ -77,6 +77,10 @@ checks (VM tests optional/manual), licence review of committed facts.
       run `tools/declcheck.py` and sort the 560 "missing" into: provide in a
       static member / AIX lacks it (hide behind a feature macro) / Linux-only
 - [ ] Resolve the 7 remaining macro differences (`RES_*` in resolv.h)
+- [x] musl hook functions mapped to AIX: assert -> __assert_c99, SIGRTMIN/MAX
+      constants, FLT_ROUNDS -> fp_read_rnd (only GNU-only stdio_ext/cpuset remain)
+- [ ] Kernel-facing structs left at musl layout (use AIX-internal types):
+      ifaddr, rtentry, arpreq, ifreq
 - [x] Measure `PTHREAD_*_INITIALIZER` byte patterns and match them in
       `pthread.h` (tools/initcheck.py, 4/4)
 - [x] Struct layout pass (tools/structscan.py, structgen.py, structfacts.py):
@@ -98,8 +102,11 @@ checks (VM tests optional/manual), licence review of committed facts.
 ### Phase 3: Breadth
 - [ ] C++: libc++/libc++abi/libunwind for AIX (or link IBM's on target);
       exceptions with XCOFF unwind tables
-- [ ] Port and test real packages on the VM: zlib, a small autoconf project,
-      Lua, sqlite
+- [x] Port and test real packages on the VM (tests/ports): zlib 1.4 (example,
+      minigzip, 2 MB round trip), Lua 5.4.9 (official suite: final OK), SQLite
+      3.55.0 autosetup cross-configure (WAL, 100k rows, integrity_check ok)
+- [ ] More ports: an GNU autoconf project, something using C++ (after libc++),
+      networking (sockets: curl/openssl), a threaded server
 - [ ] `aix-ld`: skip the discovery link when no input can contain constructors
 - [ ] Shared libraries built with aixkit (`-shared`, `-bE`, `-bM:SRE`) loaded
       and run on AIX

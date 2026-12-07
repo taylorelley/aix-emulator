@@ -1,8 +1,14 @@
 #!/bin/sh
 # aixkit binutils dispatcher: aix-ar, aix-nm, aix-objdump, ... -> GNU binutils (AIX target).
-# Defaults OBJECT_MODE to 32_64 so 64-bit objects are handled without -X flags,
-# matching how AIX's own tools are commonly configured.
+# GNU ar/nm/ranlib ignore OBJECT_MODE and, like AIX's tools in their
+# default 32-bit mode, silently skip 64-bit objects. Pass -X32_64 unless the
+# caller chose a mode, so `aix-ar rc lib.a *.o` works for 64-bit objects.
 kit=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 tool=$(basename "$0"); tool=${tool#aix-}
-export OBJECT_MODE=${OBJECT_MODE:-32_64}
-exec "$kit/libexec/aixkit/binutils/bin/powerpc-ibm-aix7.2-$tool" "$@"
+bin="$kit/libexec/aixkit/binutils/bin/powerpc-ibm-aix7.2-$tool"
+case $tool in
+  ar|nm|ranlib)
+    for a in "$@"; do case $a in -X*) exec "$bin" "$@" ;; esac; done
+    exec "$bin" -X32_64 "$@" ;;
+esac
+exec "$bin" "$@"

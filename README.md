@@ -46,10 +46,12 @@ Requires clang (18+), python3, gcc/make (for binutils).
 - `tools/mkstub.py` export list -> link-only stub shared object
 - `tools/abicheck.py` measure/compare type layouts and constants per sysroot
 
-## Known gaps
+## Status and plan
 
-- Not yet run on AIX (entry contract, constructors via `__rtinit`, pthread init path).
-- No open headers yet (`sysroot/include`); facts collection started in `sysroot/abi/`.
-- `libgcc`/`libgcc_s` and `libm` are empty placeholders (need compiler-rt builtins and an open libm; AIX libm is static).
-- libc static members (`fstab`, `itrunc`, `longjmp`, `vsaveres`) not implemented.
-- 64-bit only.
+See `docs/PLAN.md` for current status, phases and the to-do list. Main gaps:
+nothing has run on AIX yet (the test VM is being set up), libm and the
+compiler runtime are placeholders, and the target is 64-bit only.
+
+Headers: musl 1.2.6 (`third_party/musl`, MIT, unmodified) + AIX overlay
+(`sysroot/include-aix`) + measured values (`sysroot/abi/macros.facts`),
+assembled by `tools/mkheaders.sh`.

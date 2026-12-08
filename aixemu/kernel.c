@@ -54,8 +54,15 @@ static struct kdata kdata[64] = {
 };
 static int nkdata = 6;
 
+int **aixemu_thread_errnop(void); /* ext.c: this thread's, if not the main one */
 void set_errno(int e)
 {
+	int **tp = aixemu_thread_errnop();
+	if (tp) {
+		if (*tp)
+			**tp = e;
+		return;
+	}
 	int *p = kd_errnop ? (int *)kd_errnop : (int *)kd_errno;
 	*p = e;
 }
@@ -193,7 +200,6 @@ static const char *snames[MAXK];
 static void *sfn[MAXK];
 static u64 scount[MAXK];
 static int nstubs;
-u64 kcall_idx; /* written by aixemu_kstub_code (start.S) */
 extern char aixemu_kstub_code[];
 
 static u64 loader_toc(void)
@@ -227,9 +233,8 @@ static u64 stub_for(const char *name)
 	return (u64)sdesc[i];
 }
 
-long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7)
+long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, u64 i)
 {
-	u64 i = kcall_idx;
 	scount[i]++;
 	if (!sfn[i]) {
 		/* Informational queries libc tolerates failing are reported only when

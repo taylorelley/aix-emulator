@@ -1,0 +1,7 @@
+#! /unix
+thread_create syscall3264
+thread_setstate syscall3264
+thread_terminate syscall3264
+close syscall3264
+_thread_self syscall3264
+thread_self syscall3264

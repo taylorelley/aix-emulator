@@ -183,7 +183,12 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
       atomics, FP control, AIX security/user-database stubs
 - [x] libiconv.a(shr4_64.o) over libc's iconv
 - [x] IBM ls, ksh93, make and runtime tests pass on it (tests/libc/run.sh)
-- [ ] Threads: cooperate with libpthreads (per-thread errno, locks)
+- [x] Kernel thread interface established on AIX (thread_create,
+      thread_setstate, errnop, r13); aixemu implements it on Linux clone,
+      with reentrant kernel-call stubs and per-thread errno
+- [ ] Threads: open libpthreads.a(shr_xpg5_64.o) on that interface, AIX
+      object layouts (flag word 2 in static initializers), futex-style
+      wait/wake over per-thread pipes, real libc locks
 - [ ] dlopen/load through the system loader callback
 - [ ] Sockets: verify the kernel socket-call contracts on AIX
 - [ ] Remaining exports by usage (build/libc/missing): __x* locale-object

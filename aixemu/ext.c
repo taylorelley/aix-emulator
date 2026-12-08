@@ -167,7 +167,6 @@ static long k_gethostname(long buf, long n)
 
 static long k_kgetpgidx(long pid) { return kret(lsys1(SYS_getpgid_, pid)); }
 static long k_kgetsidx(long pid) { return kret(lsys1(SYS_getsid_, pid)); }
-static long k_thread_self(void) { return lsys0(SYS_gettid_); }
 
 /* ---- *at calls: AIX AT_FDCWD is -2; AT_SYMLINK_NOFOLLOW 1, AT_REMOVEDIR 1
  * for unlinkat (measured). */
@@ -227,12 +226,104 @@ static long k_sigaltstack(long ss, long old)
 	return kret(lsys2(SYS_sigaltstack_, ss, old));
 }
 
+/* ---- kernel threads (verified on AIX 7.2, docs/abi/aixlibc.md):
+ * thread_create(0, 0) reserves a thread and returns its id;
+ * thread_setstate(id, struct tstate *new, old) starts it with the register
+ * context at offset 0 (struct __context64: gpr 0, iar 264, lr 272, cr 288)
+ * and the kernel stores the thread's errno at **errnop_addr (offset 576);
+ * thread_terminate() ends the calling thread. Each is a Linux thread here. */
+#define MAXT 1024
+static struct kthread {
+	i32 ltid;            /* Linux tid (written by clone) */
+	i32 used;
+	int **errnop;
+	u64 ctx[904 / 8];
+} kth[MAXT];
+static i32 next_id = 1;
+
+static struct kthread *by_id(long id)
+{
+	return id > 0 && id <= MAXT && kth[id - 1].used ? &kth[id - 1] : 0;
+}
+
+static struct kthread *current(void)
+{
+	i32 t = (i32)lsys0(SYS_gettid_);
+	for (int i = 0; i < next_id - 1; i++)
+		if (kth[i].used && kth[i].ltid == t)
+			return &kth[i];
+	return 0;
+}
+
+int **aixemu_thread_errnop(void)
+{
+	if (next_id == 1)
+		return 0;    /* no threads yet: the main thread's errno */
+	struct kthread *k = current();
+	return k ? k->errnop : 0;
+}
+
+static long k_thread_create(long a, long b)
+{
+	i32 id = __atomic_fetch_add(&next_id, 1, __ATOMIC_SEQ_CST);
+	if (id > MAXT) {
+		set_errno(11); /* EAGAIN */
+		return -1;
+	}
+	kth[id - 1].used = 1;
+	return id;
+}
+
+long aixemu_clone(long flags, long stack, void *ctx, i32 *ptid);
+static long k_thread_setstate(long id, long ts, long old)
+{
+	struct kthread *k = by_id(id);
+	if (!k || !ts) {
+		set_errno(22);
+		return -1;
+	}
+	memcpy(k->ctx, (void *)ts, sizeof k->ctx);
+	k->errnop = *(int ***)(ts + 576) ? (int **)*(int ***)(ts + 576) : 0;
+	/* CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID */
+	long r = aixemu_clone(0x00150f00, k->ctx[1], k->ctx, &k->ltid);
+	return r < 0 ? kret(r) : 0;
+}
+
+static long k_thread_terminate(void)
+{
+	struct kthread *k = current();
+	if (k)
+		k->used = 0;
+	for (;;)
+		lsys1(SYS_exit, 0);
+}
+
+static long k_thread_self(void)
+{
+	struct kthread *k = current();
+	return k ? k - kth + 1 : lsys0(SYS_getpid);
+}
+
+u64 aixemu_sig_a2l(long sig);
+static long k_thread_kill(long id, long sig)
+{
+	struct kthread *k = by_id(id);
+	long lt = k ? k->ltid : id == lsys0(SYS_getpid) ? id : -1;
+	if (lt < 0) {
+		set_errno(3);
+		return -1;
+	}
+	return kret(lsys3(250 /* tgkill */, lsys0(SYS_getpid), lt, aixemu_sig_a2l(sig)));
+}
+
 const struct kimpl aixemu_kimpls_ext[] = {
+	{"thread_create", k_thread_create}, {"thread_setstate", k_thread_setstate},
+	{"thread_terminate", k_thread_terminate}, {"thread_kill", k_thread_kill},
 	{"mmap", k_mmap}, {"munmap", k_munmap}, {"mprotect", k_mprotect}, {"madvise", k_madvise},
 	{"msync", k_msync}, {"_poll", k_poll}, {"_select", k_select}, {"_nsleep", k_nsleep},
 	{"yield", k_yield}, {"times", k_times}, {"getrlimit64", k_getrlimit64},
 	{"setrlimit64", k_setrlimit64}, {"gethostname", k_gethostname}, {"kgetpgidx", k_kgetpgidx},
-	{"kgetsidx", k_kgetsidx}, {"_thread_self", k_thread_self}, {"mkdirat", k_mkdirat},
+	{"kgetsidx", k_kgetsidx}, {"_thread_self", k_thread_self}, {"thread_self", k_thread_self}, {"mkdirat", k_mkdirat},
 	{"unlinkat", k_unlinkat}, {"renameat", k_renameat}, {"linkat", k_linkat},
 	{"symlinkat", k_symlinkat}, {"readlinkat", k_readlinkat}, {"fchmodat", k_fchmodat},
 	{"fchownat", k_fchownat}, {"utimensat", k_utimensat}, {"setgroups", k_setgroups},

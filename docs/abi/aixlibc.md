@@ -103,3 +103,19 @@ Marked *(assumed)* where the contract is inferred, not yet observed on AIX.
 As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
 `_system_TB_config[0]`) × `Xint` / `Xfrac` (`_system_configuration` +116,
 +120); `CLOCK_MONOTONIC` the same without the offset.
+
+## Kernel threads (verified on AIX 7.2 TL4 SP2 with probes in tests/aixemu/progs)
+
+- `thread_create(0, 0)` reserves a kernel thread and returns its id.
+- `thread_setstate(id, struct tstate *new, struct tstate *old)` starts it.
+  `struct tstate` (64-bit) is 904 bytes: `struct __context64` at 0 (576
+  bytes: `gpr[32]` at 0, `msr` 256, `iar` 264, `lr` 272, `ctr` 280, `cr` 288,
+  `fpscr` 296, `fpr` 312), `int **errnop_addr` 576, `sigmask` 584, `psig` 616,
+  `policy` 648, `priority` 652, `flags` 656, `flagmask` 660, `userdata` 664,
+  `sigaltstack` 680, `ptid` 744. A thread runs with gpr1 (stack), gpr2 (TOC),
+  gpr3 (argument) and gpr13 as given and starts at `iar`; `msr` 0 is accepted.
+- The kernel stores the thread's errno at `**errnop_addr`.
+- `thread_terminate()` ends the calling thread; `_thread_self()` returns the
+  caller's id (the kernel export is `_thread_self`, not `thread_self`).
+- `thread_tsleep`/`thread_twakeup` returned immediately in every probe; their
+  contract is not established, so aixlibc does not use them.

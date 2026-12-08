@@ -46,14 +46,83 @@ aixemu_enter:
 
 /* Kernel-call stub: every /unix function import is bound to a descriptor
  * {aixemu_kstub_code, &stubinfo[i], 0}; the caller loads r2 from it, so on
- * entry r2 -> {index, loader TOC}. Record the index and tail-call the C
- * dispatcher, which returns straight to the AIX caller (which restores its
- * own TOC from 40(r1), as for any cross-module call). */
+ * entry r2 -> {index, loader TOC}. The index goes to aixemu_kcall as its
+ * 9th argument (in the parameter save area of a new frame), so concurrent
+ * threads do not share state. The AIX caller restores its own TOC from
+ * 40(r1) after the call, as for any cross-module call. */
 	.globl aixemu_kstub_code
 aixemu_kstub_code:
 	ld	11,0(2)
 	ld	2,8(2)
-	addis	12,2,kcall_idx@toc@ha
-	std	11,kcall_idx@toc@l(12)
-	b	aixemu_kcall
+	mflr	0
+	std	0,16(1)
+	stdu	1,-128(1)
+	std	11,112(1)
+	bl	aixemu_kcall
 	nop
+	addi	1,1,128
+	ld	0,16(1)
+	mtlr	0
+	blr
+
+/* aixemu_clone(flags, stack, ctx, ptid): Linux clone; the child starts with
+ * the registers of an AIX struct tstate context (gpr 0-31 at 0, iar 264,
+ * lr 272, ctr 280, cr 288) on the given stack. Returns the child's tid (or
+ * -errno) in the parent. */
+	.globl aixemu_clone
+	.section .opd,"aw"
+	.align 3
+aixemu_clone:
+	.quad .L.aixemu_clone, .TOC.@tocbase, 0
+	.text
+.L.aixemu_clone:
+	std	5,-8(4)		/* ctx, found by the child below its stack */
+	mr	5,6		/* parent_tidptr */
+	li	6,0
+	li	7,0
+	li	0,120		/* clone */
+	sc
+	bns+	1f
+	neg	3,3
+1:	cmpdi	3,0
+	bnelr
+	ld	3,-8(1)
+	ld	0,264(3)
+	mtctr	0
+	ld	0,272(3)
+	mtlr	0
+	lwz	0,288(3)
+	mtcr	0
+	ld	0,0(3)
+	ld	1,8(3)
+	ld	2,16(3)
+	ld	4,32(3)
+	ld	5,40(3)
+	ld	6,48(3)
+	ld	7,56(3)
+	ld	8,64(3)
+	ld	9,72(3)
+	ld	10,80(3)
+	ld	11,88(3)
+	ld	12,96(3)
+	ld	13,104(3)
+	ld	14,112(3)
+	ld	15,120(3)
+	ld	16,128(3)
+	ld	17,136(3)
+	ld	18,144(3)
+	ld	19,152(3)
+	ld	20,160(3)
+	ld	21,168(3)
+	ld	22,176(3)
+	ld	23,184(3)
+	ld	24,192(3)
+	ld	25,200(3)
+	ld	26,208(3)
+	ld	27,216(3)
+	ld	28,224(3)
+	ld	29,232(3)
+	ld	30,240(3)
+	ld	31,248(3)
+	ld	3,24(3)
+	bctr

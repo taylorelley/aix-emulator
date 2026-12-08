@@ -7,6 +7,11 @@
 
 long kret(long r);
 
+struct kimpl {
+	const char *name;
+	void *fn;
+};
+
 /* Linux ppc64 syscall numbers (build/src/musl-1.2.6/arch/powerpc/bits/syscall.h.in;
  * socketpair 333 and shutdown 338 are already used in fs.c). */
 #define SYS_socket_ 326
@@ -20,10 +25,10 @@ long kret(long r);
 #define SYS_sendto_ 335
 #define SYS_recv_ 336
 #define SYS_recvfrom_ 337
-#define SYS_sendmsg_ 341
-#define SYS_recvmsg_ 342
 #define SYS_setsockopt_ 339
 #define SYS_getsockopt_ 340
+#define SYS_sendmsg_ 341
+#define SYS_recvmsg_ 342
 
 /* ---- sockaddr conversion ----
  * AIX sockaddr is {u8 sa_len, u8 sa_family, ...}; Linux is {u16 sa_family
@@ -116,11 +121,6 @@ long k_ngetpeername(long fd, long addr, long lenp)
 		sa_out((void *)addr, *len);
 	return r;
 }
-
-struct kimpl {
-	const char *name;
-	void *fn;
-};
 
 /* ---- data transfer ----
  * MSG_* values are identical on AIX and Linux (macros.facts) except

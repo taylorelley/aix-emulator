@@ -22,6 +22,8 @@ long kret(long r);
 #define SYS_recvfrom_ 337
 #define SYS_sendmsg_ 341
 #define SYS_recvmsg_ 342
+#define SYS_setsockopt_ 339
+#define SYS_getsockopt_ 340
 
 /* ---- sockaddr conversion ----
  * AIX sockaddr is {u8 sa_len, u8 sa_family, ...}; Linux is {u16 sa_family
@@ -227,6 +229,59 @@ long k__enrecvmsg(long fd, long msg, long flags)
 	return r;
 }
 
+/* ---- options ----
+ * AIX socket option numbers differ from Linux (sysroot sys/socket.h, the
+ * AIX-marked values; SOL_SOCKET is 0xffff on AIX, 1 on Linux). Levels other
+ * than SOL_SOCKET (the IPPROTO_* values) are identical on both. Unknown
+ * options pass through. getsockopt read-backs follow Linux semantics (the
+ * actual value); the real AIX kernel returned the option number for some
+ * options (VM probe 2026-12-09: SO_REUSEADDR val=4, SO_KEEPALIVE val=8) —
+ * recorded, not chased. Value layouts pass through: struct timeval is the
+ * same on both; struct linger is NOT (AIX 2 x short, Linux 2 x int) —
+ * recorded in docs/abi/aixemu.md. */
+static const u32 so_map[][2] = { /* AIX, Linux powerpc */
+	{1, 1},       /* SO_DEBUG */
+	{2, 30},      /* SO_ACCEPTCONN */
+	{4, 2},       /* SO_REUSEADDR */
+	{8, 9},       /* SO_KEEPALIVE */
+	{16, 5},      /* SO_DONTROUTE */
+	{32, 6},      /* SO_BROADCAST */
+	{128, 13},    /* SO_LINGER */
+	{256, 10},    /* SO_OOBINLINE */
+	{512, 15},    /* SO_REUSEPORT */
+	{4097, 7},    /* SO_SNDBUF */
+	{4098, 8},    /* SO_RCVBUF */
+	{4099, 19},   /* SO_SNDLOWAT */
+	{4100, 18},   /* SO_RCVLOWAT */
+	{4101, 21},   /* SO_SNDTIMEO */
+	{4102, 20},   /* SO_RCVTIMEO */
+	{4103, 4},    /* SO_ERROR */
+	{4104, 3},    /* SO_TYPE */
+};
+
+static long so_opt(long opt)
+{
+	for (size_t i = 0; i < sizeof so_map / sizeof so_map[0]; i++)
+		if (so_map[i][0] == (u32)opt)
+			return so_map[i][1];
+	return opt;
+}
+
+static long so_level(long lev)
+{
+	return lev == 0xffff ? 1 : lev; /* SOL_SOCKET */
+}
+
+long k_setsockopt(long fd, long lev, long opt, long val, long len)
+{
+	return kret(lsys5(SYS_setsockopt_, fd, so_level(lev), so_opt(opt), val, len));
+}
+
+long k_getsockopt(long fd, long lev, long opt, long val, long lenp)
+{
+	return kret(lsys5(SYS_getsockopt_, fd, so_level(lev), so_opt(opt), val, lenp));
+}
+
 const struct kimpl aixemu_kimpls_sock[] = {
 	{"socket", k_socket}, {"bind", k_bind}, {"listen", k_listen},
 	{"connext", k_connext}, {"accept1", k_accept1},
@@ -238,5 +293,6 @@ const struct kimpl aixemu_kimpls_sock[] = {
 	{"_esend", k__esend}, {"_erecv", k__erecv},
 	{"_esendto", k__esendto}, {"_enrecvfrom", k__enrecvfrom},
 	{"_esendmsg", k__esendmsg}, {"_enrecvmsg", k__enrecvmsg},
+	{"setsockopt", k_setsockopt}, {"getsockopt", k_getsockopt},
 	{0, 0},
 };

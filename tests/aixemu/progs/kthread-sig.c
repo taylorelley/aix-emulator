@@ -19,11 +19,9 @@
  *
  * Build and run. The kernel imports follow the kthread.imp pattern; this
  * probe needs thread_kill/_sigaction/sigprocmask, which kthread.imp does
- * not list, so the import file is generated here (a follow-up may extend
- * kthread.imp or commit this file as kthread-sig.imp):
- *   printf '#! /unix\nthread_create syscall3264\nthread_setstate syscall3264\nthread_terminate syscall3264\nthread_kill syscall3264\n_thread_self syscall3264\n_sigaction syscall3264\nsigprocmask syscall3264\n' > /tmp/kthread-sig.imp
+ * not list, so they live in the committed kthread-sig.imp next to this file:
  *   build/aixkit/bin/aix-cc -O1 tests/aixemu/progs/kthread-sig.c \
- *       -Wl,-bI:/tmp/kthread-sig.imp -o /tmp/ksig
+ *       -Wl,-bI:tests/aixemu/progs/kthread-sig.imp -o /tmp/ksig
  *   AIXEMU_LIB=build/libc timeout 60 aixemu/aixemu /tmp/ksig
  * Expected: "OK ..." and exit 0. */
 #include <stdio.h>

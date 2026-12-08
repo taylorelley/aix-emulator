@@ -2,7 +2,8 @@
  *
  * create/join, a mutex+once stress, a cond (one waiter and one signaler: the
  * waiter proceeds only after the signaler has set the flag, under a mutex), a
- * detach, and a per-thread TLS errno check. The sync objects are hand-declared
+ * detach, a per-thread TLS errno check, and a detached-thread reclaim stress
+ * (see below). The sync objects are hand-declared
  * AIX-layout objects: the sizes and the static-initializer flag words are
  * measured facts (libc/abi/pthread_objects.facts, docs/abi/aixlibc.md § Pthread
  * object layouts) -- pthread_mutex_t 64 B, pthread_once_t 72 B whose
@@ -17,14 +18,28 @@
  * the main thread's errno stays 0.
  *
  * Built by tests/runtime/build.sh; run on the VM (run-on-aix.sh) and, from
- * Task 5, under aixemu against aixlibc. */
+ * Task 5, under aixemu against aixlibc.
+ *
+ * The reclaim stress (last section): every thread that futex-waits owns a
+ * private wake pipe (2 fds); a detached td is recycled when it exits, and
+ * recycling closes the pipes. If reclaim is broken, every detached thread
+ * leaks its pipe, so the stress lowers RLIMIT_NOFILE (AIX 7: 7) and meets 64
+ * threads at a barrier -- all but the last futex-wait, so each creates its
+ * wake pipe; only ~30 pipes fit under the lowered limit. With reclaim broken
+ * the leaked pipes keep the fd table exhausted and the probe pipe() can
+ * never succeed; with reclaim working every pipe is closed as its thread
+ * exits and the probe succeeds. The check is portable: IBM's libpthreads on
+ * the VM leaks no fds either, so the probe passes there too. */
 extern int printf(const char *, ...);
 extern int *_Errno(void);
+extern int setrlimit64(int, unsigned long *);   /* AIX RLIMIT_NOFILE = 7 */
+extern int pipe(int *);
 int close(int);
 typedef unsigned int pthread_t;
 typedef struct { long __d[8]; } pthread_mutex_t;   /* 64 B (Task 0) */
 typedef struct { long __d[9]; } pthread_once_t;    /* 72 B (Task 0) */
 typedef struct { long __d[6]; } pthread_cond_t;    /* 48 B (Task 0) */
+typedef struct { long __d[5]; } pthread_barrier_t; /* 40 B (facts) */
 extern int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
 extern int pthread_join(pthread_t, void **);
 extern int pthread_detach(pthread_t);
@@ -36,6 +51,8 @@ extern int pthread_cond_init(pthread_cond_t *, const void *);
 extern int pthread_cond_destroy(pthread_cond_t *);
 extern int pthread_cond_signal(pthread_cond_t *);
 extern int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
+extern int pthread_barrier_init(pthread_barrier_t *, const void *, unsigned int);
+extern int pthread_barrier_wait(pthread_barrier_t *);
 static long counter;
 static volatile long mcount;
 static volatile long window;
@@ -97,6 +114,21 @@ static void *errno_work(void *arg) {
 	tls_errno = *_Errno();             /* the worker's own errno cell */
 	return 0;
 }
+/* ---- reclaim: see the header comment. 64 threads meet at the barrier;
+ * all but the last futex-wait (creating a wake pipe) and are detached, so
+ * every exit path must recycle its td and close the pipe. ---- */
+#define RCL_N 64
+static pthread_barrier_t rb;
+static pthread_mutex_t rmx;
+static volatile long rdone;
+static void *reclaim_work(void *arg) {
+	(void)arg;
+	pthread_barrier_wait(&rb);   /* the last arriver releases; others wait */
+	pthread_mutex_lock(&rmx);
+	rdone++;
+	pthread_mutex_unlock(&rmx);
+	return 0;
+}
 int main(void) {
 	pthread_t t[4]; void *r; int ok = 1;
 	on.__d[5] = 2;                 /* PTHREAD_ONCE_INIT's flag word */
@@ -132,7 +164,37 @@ int main(void) {
 	ok &= pthread_join(et, &r) == 0;
 	int tls = (tls_errno == 9 && *_Errno() == 0);   /* 9 = AIX EBADF (macros.facts) */
 	ok &= tls;
-	printf("%s threads (counter=%ld mutex=%ld once=%d cond=%d detach=%d tls=%d)\n",
-	       ok ? "OK" : "FAIL", counter, mcount, once_calls, cond, detach, tls);
+	/* reclaim: with NOFILE lowered to 64, the barrier stress leaks ~30 wake
+	 * pipes when detached reclaim is broken; the fd table then stays
+	 * exhausted and probe pipe() never succeeds. Working reclaim closes
+	 * every pipe as its thread exits, so the probe succeeds promptly (the
+	 * bounded retry covers threads still in their exit path). */
+	int reclaim = 1;
+	{
+		unsigned long rl[2] = {64, 64};
+		reclaim &= setrlimit64(7, rl) == 0;    /* AIX RLIMIT_NOFILE = 7 */
+		reclaim &= pthread_barrier_init(&rb, 0, RCL_N) == 0;
+		reclaim &= pthread_mutex_init(&rmx, 0) == 0;
+		pthread_t rt[RCL_N];
+		int started = 1;
+		for (int i = 0; i < RCL_N; i++) {
+			started &= pthread_create(&rt[i], 0, reclaim_work, 0) == 0;
+			started &= pthread_detach(rt[i]) == 0;
+		}
+		if (started) {
+			while (rdone < RCL_N) ;
+			int got = 0;
+			for (long i = 0; i < 1000000 && !got; i++) {
+				int p[2];
+				if (pipe(p) == 0) { got = 1; close(p[0]); close(p[1]); }
+			}
+			reclaim &= got;
+		} else {
+			reclaim = 0;
+		}
+	}
+	ok &= reclaim;
+	printf("%s threads (counter=%ld mutex=%ld once=%d cond=%d detach=%d tls=%d reclaim=%d)\n",
+	       ok ? "OK" : "FAIL", counter, mcount, once_calls, cond, detach, tls, reclaim);
 	return ok ? 0 : 1;
 }

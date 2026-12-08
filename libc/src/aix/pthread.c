@@ -354,10 +354,11 @@ void __aix_td_put(struct aix_td *td)
 /* Reclaim a detached td exactly once. join_state: 0 joinable, 1 joined,
  * 2 detached, 3 reclaimed. The caller that wins the 2->3 claim puts it, so
  * detach (thread already finished) and the exit path (thread finishes after
- * detach) can never both put the same td. */
+ * detach) can never both put the same td. musl's a_cas returns the OLD
+ * value, so winning the claim is a read of 2. */
 static void td_reclaim_detached(struct aix_td *td)
 {
-	if (td->join_state == 2 && !a_cas(&td->join_state, 2, 3))
+	if (a_cas(&td->join_state, 2, 3) == 2)
 		__aix_td_put(td);
 }
 

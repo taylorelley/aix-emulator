@@ -141,3 +141,23 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [ ] Disk space: the host disk is about 97% full; clean `build/src` after builds,
       and consider moving `private/vm` to another disk
 - [ ] Choose a final project name (currently "aixkit")
+
+## Phase C: run existing AIX binaries on Linux (aixemu)
+
+`aixemu/` loads unmodified 64-bit XCOFF programs plus the user's own IBM
+libraries (libc.a etc. from their AIX system, kept in private/) into a
+Linux ppc64 ELFv1 loader running under qemu-ppc64, and implements the AIX
+kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
+
+- [x] XCOFF64 loader: big-archive members, loader relocations, imports,
+      re-exports; IBM programs at their linked addresses
+- [x] Kernel-call dispatch with named reporting of unimplemented calls
+- [x] errno block, user-space loader block/callbacks, r19 init, millicode, page 0
+- [x] Clock (time base conversion), files/dirs (statx, getdirent, open, ...)
+- [x] IBM `ls` (incl. `-l`), IBM `ksh93` builtins, aixkit-built programs
+- [ ] fork/exec (exec of XCOFF re-enters aixemu), waitpid, signals
+- [ ] load()/dlopen via loader callback 0 (locales, plugins)
+- [ ] _system_configuration contents, read_sysconfig, uname details
+- [ ] users/groups (getpwnam via AIX methods), sockets
+- [ ] threads (libpthreads: thread_create etc.)
+- [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader

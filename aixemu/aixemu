@@ -1,0 +1,16 @@
+#!/bin/sh
+# Run a 64-bit AIX program on Linux:  aixemu/aixemu [--lib DIR]... PROGRAM [ARG]...
+# The program's libraries (libc.a, ...) are taken from --lib directories, then
+# AIXEMU_LIB (default: private/vm-ref, the user's own AIX libraries).
+# AIXEMU_TRACE=1 traces loading and kernel calls; AIXEMU_STRICT=1 stops at the
+# first unimplemented kernel call. Host locale is not used (LANG=C) unless
+# AIXEMU_LANG is set, because AIX locales are separate loadable modules.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+root=$(dirname "$here")
+qemu=${AIXEMU_QEMU:-$root/build/qemu-aix/dist/bin/qemu-ppc64}
+loader=${AIXEMU_LOADER:-$root/build/aixemu/aixemu-loader}
+lib=${AIXEMU_LIB:-$root/private/vm-ref}
+[ -x "$loader" ] || "$here/build.sh" >/dev/null || exit 1
+[ -x "$qemu" ] || { echo "aixemu: $qemu missing (vm/build-qemu.sh builds it)" >&2; exit 1; }
+# -B: guest base, so AIX's page 0 and kernel millicode addresses can be mapped.
+exec env LANG="${AIXEMU_LANG:-C}" LC_ALL= "$qemu" -B 0x100000000000 "$loader" --lib "$lib" "$@"

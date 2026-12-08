@@ -58,3 +58,12 @@ compiler runtime are placeholders, and the target is 64-bit only.
 Headers: musl 1.2.6 (`third_party/musl`, MIT, unmodified) + AIX overlay
 (`sysroot/include-aix`) + measured values (`sysroot/abi/macros.facts`),
 assembled by `tools/mkheaders.sh`.
+
+## aixemu: run existing AIX programs on Linux (experimental)
+
+`aixemu/aixemu PROGRAM [ARG]...` runs an unmodified 64-bit AIX (XCOFF64)
+program on Linux, using your own AIX libraries (e.g. `libc.a` copied from
+your AIX system into `private/vm-ref`, see `vm/fetch-ref.sh`). It needs
+`vm/build-qemu.sh` (for `qemu-ppc64`) and `tools/build-binutils-linux.sh`.
+IBM's own `ls` and `ksh93` run; see `docs/PLAN.md` (Phase C) for what is
+missing and `docs/abi/aixemu.md` for the interface facts it relies on.

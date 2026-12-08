@@ -1,0 +1,257 @@
+/* aixemu: AIX file-system kernel calls on Linux. Struct layouts and flag
+ * values are measured AIX interface facts (sysroot/abi/ facts files); Linux values
+ * are those of powerpc64 (asm/stat.h, asm/fcntl.h). */
+#include "sys.h"
+
+long kret(long r);
+void set_errno(int e);
+
+/* ---- open flags ---- */
+static const u32 oflag_map[][2] = { /* AIX, Linux powerpc */
+	{0x8, 0x400},          /* O_APPEND */
+	{0x4, 0x800},          /* O_NONBLOCK */
+	{0x8000, 0x800},       /* O_NDELAY */
+	{0x100, 0x40},         /* O_CREAT */
+	{0x200, 0x200},        /* O_TRUNC */
+	{0x400, 0x80},         /* O_EXCL */
+	{0x800, 0x100},        /* O_NOCTTY */
+	{0x10, 0x101000},      /* O_SYNC */
+	{0x400000, 0x1000},    /* O_DSYNC */
+	{0x80000, 0x4000},     /* O_DIRECTORY */
+	{0x1000000, 0x8000},   /* O_NOFOLLOW */
+	{0x800000, 0x80000},   /* O_CLOEXEC */
+	{0x4000000, 0x10000},  /* O_LARGEFILE */
+	{0x8000000, 0x20000},  /* O_DIRECT */
+};
+
+static long oflags_to_linux(u64 a)
+{
+	long l = a & 3; /* O_RDONLY/O_WRONLY/O_RDWR */
+	for (size_t i = 0; i < sizeof oflag_map / sizeof oflag_map[0]; i++)
+		if (a & oflag_map[i][0])
+			l |= oflag_map[i][1];
+	return l;
+}
+
+static long oflags_to_aix(u64 l)
+{
+	long a = l & 3;
+	for (size_t i = 0; i < sizeof oflag_map / sizeof oflag_map[0]; i++)
+		if (oflag_map[i][0] != 0x8000 && (l & oflag_map[i][1]) == oflag_map[i][1])
+			a |= oflag_map[i][0];
+	return a;
+}
+
+static long dirfd_to_linux(long fd) { return (int)fd == -2 ? AT_FDCWD : fd; }
+
+long k_kopen(long path, long flags, long mode)
+{
+	return kret(lsys4(SYS_openat, AT_FDCWD, path, oflags_to_linux(flags), mode));
+}
+long k_kopenx(long path, long flags, long mode, long ext) { return k_kopen(path, flags, mode); }
+long k_kopenxat(long dirfd, long path, long flags, long mode, long ext)
+{
+	return kret(lsys4(SYS_openat, dirfd_to_linux(dirfd), path, oflags_to_linux(flags), mode));
+}
+long k_close(long fd) { return kret(lsys1(SYS_close, fd)); }
+long k_lseek(long fd, long off, long whence) { return kret(lsys3(SYS_lseek, fd, off, whence)); }
+/* klseek(fd, off, whence, &result): 0 or -1; the new offset is stored */
+long k_klseek(long fd, long off, long whence, long res)
+{
+	long r = lsys3(SYS_lseek, fd, off, whence);
+	if (r < 0)
+		return kret(r);
+	*(i64 *)res = r;
+	return 0;
+}
+
+/* kfcntl(fd, cmd, arg): AIX F_DUPFD 0, F_GETFD 1, F_SETFD 2, F_GETFL 3, F_SETFL 4 */
+long k_kfcntl(long fd, long cmd, long arg)
+{
+	switch (cmd) {
+	case 0: return kret(lsys3(SYS_fcntl, fd, 0, arg));
+	case 1: case 2: return kret(lsys3(SYS_fcntl, fd, cmd, arg)); /* FD_CLOEXEC is 1 on both */
+	case 3: {
+		long r = lsys2(SYS_fcntl, fd, 3);
+		return r < 0 ? kret(r) : oflags_to_aix(r);
+	}
+	case 4: return kret(lsys3(SYS_fcntl, fd, 4, oflags_to_linux(arg)));
+	default:
+		set_errno(22);
+		return -1;
+	}
+}
+
+/* ---- stat ---- */
+struct lstat64 { /* Linux powerpc64 struct stat */
+	u64 dev, ino, nlink;
+	u32 mode, uid, gid, pad;
+	u64 rdev;
+	i64 size;
+	u64 blksize, blocks, atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns, unused[3];
+};
+
+static u64 aix_dev(u64 d)
+{
+	u64 maj = (d >> 8 & 0xfff) | (d >> 32 & ~0xfffUL), min = (d & 0xff) | (d >> 12 & ~0xffUL);
+	return maj << 32 | (min & 0xffffffff);
+}
+
+static u32 aix_vtype(u32 mode)
+{
+	switch (mode & 0xf000) {
+	case 0x8000: return 1; case 0x4000: return 2; case 0x6000: return 3; case 0x2000: return 4;
+	case 0xa000: return 5; case 0xc000: return 6; case 0x1000: return 8; default: return 0;
+	}
+}
+
+#define PUT(T, off, v) (*(T *)(b + (off)) = (T)(v))
+/* AIX 64-bit struct stat / stat64x (176 bytes). Plain stat: st_ssize (int)
+ * at 40 and st_size at 168; stat64x: st_size at 40. */
+static void fill_aix_stat(u8 *b, long len, const struct lstat64 *s, int x)
+{
+	u8 tmp[176];
+	u8 *out = b;
+	b = tmp;
+	memset(b, 0, sizeof tmp);
+	PUT(u64, 0, aix_dev(s->dev));
+	PUT(u64, 8, s->ino);
+	PUT(u32, 16, s->mode);
+	PUT(u16, 20, s->nlink > 0xffff ? 0xffff : s->nlink);
+	PUT(u32, 24, s->uid);
+	PUT(u32, 28, s->gid);
+	PUT(u64, 32, aix_dev(s->rdev));
+	if (x)
+		PUT(i64, 40, s->size);
+	else {
+		PUT(i32, 40, s->size > 0x7fffffff ? 0x7fffffff : s->size);
+		PUT(i64, 168, s->size);
+	}
+	PUT(i64, 48, s->atime);
+	PUT(i32, 56, s->atime_ns);
+	PUT(i64, 64, s->mtime);
+	PUT(i32, 72, s->mtime_ns);
+	PUT(i64, 80, s->ctime);
+	PUT(i32, 88, s->ctime_ns);
+	PUT(u64, 96, s->blksize);
+	PUT(u64, 104, s->blocks);
+	PUT(u32, 120, aix_vtype(s->mode));
+	memcpy(out, tmp, len > 0 && len < 176 ? len : 176);
+}
+
+/* statx(path, buf, len, cmd): STX_LINK 1 = lstat, STX_64X 0x10 = stat64x */
+long k_statxat(long dirfd, long path, long buf, long len, long cmd)
+{
+	struct lstat64 s;
+	long r = lsys4(SYS_newfstatat, dirfd_to_linux(dirfd), path, &s, (cmd & 1) ? 0x100 : 0);
+	if (r < 0)
+		return kret(r);
+	fill_aix_stat((u8 *)buf, len, &s, (cmd & 0x10) != 0);
+	return 0;
+}
+long k_statx(long path, long buf, long len, long cmd) { return k_statxat(-2, path, buf, len, cmd); }
+long k_fstatx(long fd, long buf, long len, long cmd)
+{
+	struct lstat64 s;
+	long r = lsys2(SYS_fstat, fd, &s);
+	if (r < 0)
+		return kret(r);
+	fill_aix_stat((u8 *)buf, len, &s, (cmd & 0x10) != 0);
+	return 0;
+}
+
+/* ---- directories: getdirent(fd, buf, nbytes) -> AIX struct dirent records
+ * {u64 d_offset, u64 d_ino, u16 d_reclen, u16 d_namlen, char d_name[]}.
+ * Linux getdents64 records are converted; when the AIX buffer is full the
+ * directory is repositioned (Linux d_off) to resume at the first entry that
+ * did not fit. */
+long k_getdirent(long fd, long buf, long nbytes)
+{
+	static u8 lbuf[8192];
+	u8 *out = (u8 *)buf;
+	long used = 0;
+	for (;;) {
+		long pos = lsys3(SYS_lseek, fd, 0, 1);
+		long want = nbytes < (long)sizeof lbuf ? nbytes : (long)sizeof lbuf;
+		long n = lsys3(SYS_getdents64, fd, lbuf, want);
+		if (n < 0)
+			return used ? used : kret(n);
+		if (n == 0)
+			return used;
+		u64 resume = (u64)pos;
+		for (long off = 0; off < n;) {
+			u8 *e = lbuf + off;
+			const char *name = (const char *)e + 19;
+			size_t nl = strlen(name);
+			long rec = (20 + nl + 1 + 7) & ~7L;
+			if (used + rec > nbytes) {
+				if (!used) {
+					set_errno(22);
+					return -1;
+				}
+				lsys3(SYS_lseek, fd, resume, 0);
+				return used;
+			}
+			u8 *a = out + used;
+			memset(a, 0, rec);
+			*(u64 *)a = *(u64 *)(e + 8);      /* d_offset: cookie of the next entry */
+			*(u64 *)(a + 8) = *(u64 *)e;      /* d_ino */
+			*(u16 *)(a + 16) = (u16)rec;
+			*(u16 *)(a + 18) = (u16)nl;
+			memcpy(a + 20, name, nl + 1);
+			used += rec;
+			resume = *(u64 *)(e + 8);
+			off += *(u16 *)(e + 16);
+		}
+	}
+}
+
+/* ---- misc path calls ---- */
+long k_access(long path, long mode) { return kret(lsys4(SYS_faccessat, AT_FDCWD, path, mode, 0)); }
+/* accessx(path, mode, who): ACC_SELF 0 checks effective ids */
+long k_accessx(long path, long mode, long who)
+{
+	return kret(lsys4(SYS_faccessat, AT_FDCWD, path, mode, who == 0 ? 0x200 /* AT_EACCESS */ : 0));
+}
+long k_faccessat(long dirfd, long path, long mode, long flags)
+{
+	return kret(lsys4(SYS_faccessat, dirfd_to_linux(dirfd), path, mode, (flags & 1) ? 0x200 : 0));
+}
+long k_readlink(long path, long buf, long n) { return kret(lsys4(SYS_readlinkat, AT_FDCWD, path, buf, n)); }
+long k_chdir(long path) { return kret(lsys1(SYS_chdir, path)); }
+long k_umask(long m) { return lsys1(SYS_umask, m); }
+long k_unlink(long path) { return kret(lsys3(SYS_unlinkat, AT_FDCWD, path, 0)); }
+long k_rmdir(long path) { return kret(lsys3(SYS_unlinkat, AT_FDCWD, path, 0x200)); }
+long k_mkdir(long path, long mode) { return kret(lsys3(SYS_mkdirat, AT_FDCWD, path, mode)); }
+long k_rename(long a, long b) { return kret(lsys4(SYS_renameat, AT_FDCWD, a, AT_FDCWD, b)); }
+long k_kwritev(long fd, long iov, long n) { return kret(lsys3(SYS_writev, fd, iov, n)); }
+long k_kreadv(long fd, long iov, long n) { return kret(lsys3(SYS_readv, fd, iov, n)); }
+long k_kpread(long fd, long buf, long n, long off) { return kret(lsys4(SYS_pread64, fd, buf, n, off)); }
+long k_kpwrite(long fd, long buf, long n, long off) { return kret(lsys4(SYS_pwrite64, fd, buf, n, off)); }
+long k_pipe(long fds)
+{
+	int l[2];
+	long r = lsys2(SYS_pipe2, l, 0);
+	if (r < 0)
+		return kret(r);
+	((int *)fds)[0] = l[0];
+	((int *)fds)[1] = l[1];
+	return 0;
+}
+
+/* uname(struct utsname *): AIX utsname is 5 x char[32] (sysname, nodename,
+ * release, version, machine). Report what AIX 7.2 reports. */
+long k_uname(long buf)
+{
+	u8 l[6 * 65];
+	char *b = (char *)buf;
+	memset(b, 0, 5 * 32);
+	long r = lsys1(SYS_uname, l);
+	memcpy(b, "AIX", 4);
+	if (r >= 0)
+		memcpy(b + 32, l + 65, strlen((char *)l + 65) < 31 ? strlen((char *)l + 65) + 1 : 31);
+	memcpy(b + 64, "2", 2);
+	memcpy(b + 96, "7", 2);
+	memcpy(b + 128, "00FA00000000", 13);
+	return 0;
+}

@@ -69,7 +69,7 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
 - **aixemu:** runs 64-bit XCOFF programs on Linux under qemu-ppc64. It
   supports fork/exec, signals, pipes, the AIX root overlay, and kernel threads
   over Linux clone with per-thread errno. Facts are in `docs/abi/aixemu.md`.
-- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,468 of the
+- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,465 of the
   3,148 exports of IBM's `libc.a(shr_64.o)`, and `build/libc/missing` lists
   the rest. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.

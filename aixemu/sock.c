@@ -16,6 +16,12 @@ long kret(long r);
 #define SYS_accept_ 330
 #define SYS_getsockname_ 331
 #define SYS_getpeername_ 332
+#define SYS_send_ 334
+#define SYS_sendto_ 335
+#define SYS_recv_ 336
+#define SYS_recvfrom_ 337
+#define SYS_sendmsg_ 341
+#define SYS_recvmsg_ 342
 
 /* ---- sockaddr conversion ----
  * AIX sockaddr is {u8 sa_len, u8 sa_family, ...}; Linux is {u16 sa_family
@@ -114,6 +120,113 @@ struct kimpl {
 	void *fn;
 };
 
+/* ---- data transfer ----
+ * MSG_* values are identical on AIX and Linux (macros.facts) except
+ * MSG_NOSIGNAL: AIX 256, Linux 0x4000. */
+static long mflags(long f)
+{
+	return (f & 256) ? (f & ~256L) | 0x4000 : f;
+}
+
+long k__esend(long fd, long buf, long len, long flags)
+{
+	return kret(lsys4(SYS_send_, fd, buf, len, mflags(flags)));
+}
+
+long k__erecv(long fd, long buf, long len, long flags)
+{
+	return kret(lsys4(SYS_recv_, fd, buf, len, flags));
+}
+
+long k__esendto(long fd, long buf, long len, long flags, long addr, long alen)
+{
+	u8 lbuf[SA_MAX];
+	unsigned ll = 0;
+	void *la = addr ? sa_in(lbuf, (const void *)addr, (unsigned)alen, &ll) : NULL;
+	return kret(lsys6(SYS_sendto_, fd, buf, len, mflags(flags), (long)la, (long)ll));
+}
+
+/* Divergence from the real AIX kernel (VM probe 2026-12-09): _enrecvfrom
+ * there did NOT fill the sender address (*fromlen stayed 0, from all-zero) —
+ * and Linux TCP recvmsg does not either (msg_namelen stays 0; measured on
+ * kernel 6.14, both ends of a connected pair; UDP is filled by the kernel).
+ * aixemu fills it POSIX-style via a getpeername fallback when the kernel
+ * left it empty, so the ksocket-io from-address check passes. */
+long k__enrecvfrom(long fd, long buf, long len, long flags, long from, long fromlenp)
+{
+	unsigned *fl = (unsigned *)fromlenp;
+	unsigned cap = fl ? *fl : 0;
+	long r = lsys6(SYS_recvfrom_, fd, buf, len, mflags(flags), from, fl ? (long)fl : 0);
+	if (r < 0)
+		return kret(r);
+	if (fl && from) {
+		if (*fl) {
+			sa_out((void *)from, *fl);
+		} else {
+			u8 lbuf[SA_MAX];
+			unsigned pl = SA_MAX;
+			if (lsys3(SYS_getpeername_, fd, (long)lbuf, (long)&pl) >= 0) {
+				memcpy((void *)from, lbuf, pl < cap ? pl : cap);
+				*fl = pl;
+				sa_out((void *)from, pl);
+			}
+		}
+	}
+	return r;
+}
+
+/* AIX struct msghdr == Linux layout (VM probe 2026-12-09: 2-iov transfer
+ * exact), except msg_iovlen: AIX int at +24, Linux size_t — the +28 padding
+ * must be zero (true for a zero-initialised msghdr; zero-extended anyway).
+ * msg_name, if set, is an AIX sockaddr: converted into a stack copy for
+ * sendmsg; recvmsg lets Linux fill the caller's buffer and restores sa_len
+ * afterwards. */
+struct lmsghdr {
+	void *name;     /* +0 */
+	u32 namelen;    /* +8 */
+	u32 pad;        /* +12 */
+	void *iov;      /* +16 */
+	u64 iovlen;     /* +24 */
+	void *control;  /* +32 */
+	u32 controllen; /* +40 */
+	u32 flags;      /* +44 */
+};
+
+static void msg_in(struct lmsghdr *m, const struct lmsghdr *src, u8 *sav)
+{
+	memcpy(m, src, sizeof *m);
+	m->iovlen = *(const u32 *)((const u8 *)src + 24); /* zero-extend AIX int */
+	if (m->name && m->namelen) {
+		unsigned ll;
+		m->name = sa_in(sav, m->name, m->namelen, &ll);
+		m->namelen = ll;
+	}
+}
+
+long k__esendmsg(long fd, long msg, long flags)
+{
+	struct lmsghdr m;
+	u8 sav[SA_MAX];
+	msg_in(&m, (const struct lmsghdr *)msg, sav);
+	return kret(lsys3(SYS_sendmsg_, fd, (long)&m, mflags(flags)));
+}
+
+long k__enrecvmsg(long fd, long msg, long flags)
+{
+	struct lmsghdr m;
+	/* msg_name here is the caller's output buffer: Linux fills it directly
+	 * (no input conversion); sa_len is restored afterwards. */
+	memcpy(&m, (const struct lmsghdr *)msg, sizeof m);
+	m.iovlen = *(const u32 *)((const u8 *)msg + 24); /* zero-extend AIX int */
+	long r = lsys3(SYS_recvmsg_, fd, (long)&m, flags);
+	if (r < 0)
+		return kret(r);
+	if (m.name && m.namelen)
+		sa_out(m.name, m.namelen);
+	memcpy((void *)msg, &m, sizeof m); /* msg_namelen, msg_flags back */
+	return r;
+}
+
 const struct kimpl aixemu_kimpls_sock[] = {
 	{"socket", k_socket}, {"bind", k_bind}, {"listen", k_listen},
 	{"connext", k_connext}, {"accept1", k_accept1},
@@ -122,5 +235,8 @@ const struct kimpl aixemu_kimpls_sock[] = {
 	 * does); treated as the n-variants *(assumed; the VM probes cover the
 	 * n-variants only)*. */
 	{"getsockname", k_ngetsockname}, {"getpeername", k_ngetpeername},
+	{"_esend", k__esend}, {"_erecv", k__erecv},
+	{"_esendto", k__esendto}, {"_enrecvfrom", k__enrecvfrom},
+	{"_esendmsg", k__esendmsg}, {"_enrecvmsg", k__enrecvmsg},
 	{0, 0},
 };

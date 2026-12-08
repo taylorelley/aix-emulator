@@ -46,9 +46,12 @@ long aixemu_main(u64 *sp)
 
 	static const char *dirs[64];
 	int nd = 0, i = 1;
+	char *argv0 = NULL;
 	for (; i < argc && argv[i][0] == '-'; i++) {
 		if (!strcmp(argv[i], "--lib") && i + 1 < argc && nd < 63)
 			dirs[nd++] = argv[++i];
+		else if (!strcmp(argv[i], "--argv0") && i + 1 < argc)
+			argv0 = argv[++i];
 		else if (!strcmp(argv[i], "--"))
 			{ i++; break; }
 		else
@@ -63,6 +66,8 @@ long aixemu_main(u64 *sp)
 	kernel_setup();
 	struct module *exe = load_module(argv[i], 1);
 
+	if (argv0)
+		argv[i] = argv0; /* the program's own argv[0] (after exec) */
 	extern u64 module_data_end(struct module *);
 	extern u64 exec_ctx[];
 	kernel_start(argc - i, argv + i, host_environ, module_data_end(exe));

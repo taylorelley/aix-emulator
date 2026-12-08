@@ -44,14 +44,41 @@ static long oflags_to_aix(u64 l)
 
 static long dirfd_to_linux(long fd) { return (int)fd == -2 ? AT_FDCWD : fd; }
 
+/* AIX root overlay: an absolute path P is AIXEMU_ROOT/P when that exists
+ * (AIX system files such as /usr/ccs/lib/aix.mk, from the user's own AIX
+ * system), otherwise the host's P. Returns a pointer valid until a few more
+ * calls (small ring of buffers). */
+long xpath(long path)
+{
+	static const char *root;
+	static int init;
+	static char ring[4][1024];
+	static int next;
+	if (!init) {
+		root = getenv_host("AIXEMU_ROOT");
+		init = 1;
+	}
+	const char *p = (const char *)path;
+	if (!root || !*root || !p || p[0] != '/' || strlen(root) + strlen(p) >= 1024)
+		return path;
+	char *b = ring[next++ & 3];
+	size_t rl = strlen(root);
+	memcpy(b, root, rl);
+	memcpy(b + rl, p, strlen(p) + 1);
+	struct { u64 x[16]; } st;
+	if (lsys4(SYS_newfstatat, AT_FDCWD, b, &st, 0x100) < 0)
+		return path;
+	return (long)b;
+}
+
 long k_kopen(long path, long flags, long mode)
 {
-	return kret(lsys4(SYS_openat, AT_FDCWD, path, oflags_to_linux(flags), mode));
+	return kret(lsys4(SYS_openat, AT_FDCWD, xpath(path), oflags_to_linux(flags), mode));
 }
 long k_kopenx(long path, long flags, long mode, long ext) { return k_kopen(path, flags, mode); }
 long k_kopenxat(long dirfd, long path, long flags, long mode, long ext)
 {
-	return kret(lsys4(SYS_openat, dirfd_to_linux(dirfd), path, oflags_to_linux(flags), mode));
+	return kret(lsys4(SYS_openat, dirfd_to_linux(dirfd), dirfd == -2 ? xpath(path) : path, oflags_to_linux(flags), mode));
 }
 long k_close(long fd) { return kret(lsys1(SYS_close, fd)); }
 long k_lseek(long fd, long off, long whence) { return kret(lsys3(SYS_lseek, fd, off, whence)); }
@@ -143,7 +170,7 @@ static void fill_aix_stat(u8 *b, long len, const struct lstat64 *s, int x)
 long k_statxat(long dirfd, long path, long buf, long len, long cmd)
 {
 	struct lstat64 s;
-	long r = lsys4(SYS_newfstatat, dirfd_to_linux(dirfd), path, &s, (cmd & 1) ? 0x100 : 0);
+	long r = lsys4(SYS_newfstatat, dirfd_to_linux(dirfd), dirfd == -2 ? xpath(path) : path, &s, (cmd & 1) ? 0x100 : 0);
 	if (r < 0)
 		return kret(r);
 	fill_aix_stat((u8 *)buf, len, &s, (cmd & 0x10) != 0);
@@ -207,17 +234,17 @@ long k_getdirent(long fd, long buf, long nbytes)
 }
 
 /* ---- misc path calls ---- */
-long k_access(long path, long mode) { return kret(lsys4(SYS_faccessat, AT_FDCWD, path, mode, 0)); }
+long k_access(long path, long mode) { return kret(lsys4(SYS_faccessat, AT_FDCWD, xpath(path), mode, 0)); }
 /* accessx(path, mode, who): ACC_SELF 0 checks effective ids */
 long k_accessx(long path, long mode, long who)
 {
-	return kret(lsys4(SYS_faccessat, AT_FDCWD, path, mode, who == 0 ? 0x200 /* AT_EACCESS */ : 0));
+	return kret(lsys4(SYS_faccessat, AT_FDCWD, xpath(path), mode, who == 0 ? 0x200 /* AT_EACCESS */ : 0));
 }
 long k_faccessat(long dirfd, long path, long mode, long flags)
 {
 	return kret(lsys4(SYS_faccessat, dirfd_to_linux(dirfd), path, mode, (flags & 1) ? 0x200 : 0));
 }
-long k_readlink(long path, long buf, long n) { return kret(lsys4(SYS_readlinkat, AT_FDCWD, path, buf, n)); }
+long k_readlink(long path, long buf, long n) { return kret(lsys4(SYS_readlinkat, AT_FDCWD, xpath(path), buf, n)); }
 long k_chdir(long path) { return kret(lsys1(SYS_chdir, path)); }
 long k_umask(long m) { return lsys1(SYS_umask, m); }
 long k_unlink(long path) { return kret(lsys3(SYS_unlinkat, AT_FDCWD, path, 0)); }
@@ -255,3 +282,38 @@ long k_uname(long buf)
 	memcpy(b + 128, "00FA00000000", 13);
 	return 0;
 }
+
+/* ---- more file and identity calls ---- */
+long k_socketpair(long dom, long type, long proto, long sv)
+{
+	int l[2];
+	long r = lsys4(333, dom, type, proto, l); /* AF_UNIX 1, SOCK_STREAM 1, SOCK_DGRAM 2 on both */
+	if (r < 0)
+		return kret(r);
+	((int *)sv)[0] = l[0];
+	((int *)sv)[1] = l[1];
+	return 0;
+}
+/* setuidx/setgidx(which, id): ID_EFFECTIVE 1, ID_REAL 2, ID_SAVED 4 */
+static long setx(int nr, long which, long id)
+{
+	long r = (which & 2) ? id : -1, e = (which & 1) ? id : -1, s = (which & 4) ? id : -1;
+	return kret(lsys3(nr, r, e, s));
+}
+long k_setuidx(long which, long id) { return setx(164, which, id); }
+long k_setgidx(long which, long id) { return setx(169, which, id); }
+long k_getgroups(long n, long list) { return kret(lsys2(80, n, list)); }
+long k_chmod(long path, long mode) { return kret(lsys4(297, AT_FDCWD, path, mode, 0)); }
+long k_fchmod(long fd, long mode) { return kret(lsys2(94, fd, mode)); }
+long k_chown(long path, long u, long g) { return kret(lsys(289, AT_FDCWD, path, u, g, 0, 0)); }
+long k_lchown(long path, long u, long g) { return kret(lsys(289, AT_FDCWD, path, u, g, 0x100, 0)); }
+long k_fchown(long fd, long u, long g) { return kret(lsys3(95, fd, u, g)); }
+long k_kftruncate(long fd, long len) { return kret(lsys2(93, fd, len)); }
+long k_ftruncate(long fd, long len) { return kret(lsys2(93, fd, len)); }
+long k_truncate(long path, long len) { return kret(lsys2(92, path, len)); }
+long k_fsync(long fd) { return kret(lsys1(118, fd)); }
+long k_fchdir(long fd) { return kret(lsys1(133, fd)); }
+long k_link(long a, long b) { return kret(lsys(294, AT_FDCWD, a, AT_FDCWD, b, 0, 0)); }
+long k_symlink(long a, long b) { return kret(lsys3(295, a, AT_FDCWD, b)); }
+long k_creat(long path, long mode) { return kret(lsys4(SYS_openat, AT_FDCWD, path, 0x241, mode)); }
+long k_shutdown(long fd, long how) { return kret(lsys2(338, fd, how)); }

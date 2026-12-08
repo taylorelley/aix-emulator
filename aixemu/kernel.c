@@ -158,7 +158,9 @@ struct kimpl {
 #define FS(n) long k_##n();
 FS(kopen) FS(kopenx) FS(kopenxat) FS(close) FS(kfcntl) FS(statx) FS(statxat) FS(fstatx)
 FS(getdirent) FS(access) FS(accessx) FS(faccessat) FS(readlink) FS(chdir) FS(umask) FS(unlink)
-FS(lseek) FS(klseek) FS(rmdir) FS(mkdir) FS(rename) FS(kwritev) FS(kreadv) FS(kpread) FS(kpwrite) FS(pipe) FS(uname)
+FS(lseek) FS(klseek) FS(sigaction) FS(sigprocmask) FS(kill) FS(incinterval)
+FS(socketpair) FS(setuidx) FS(setgidx) FS(getgroups) FS(chmod) FS(fchmod) FS(chown) FS(lchown) FS(fchown) FS(kftruncate) FS(ftruncate) FS(truncate) FS(fsync) FS(fchdir) FS(link) FS(symlink) FS(creat)
+FS(shutdown) FS(kfork) FS(setpgid) FS(getpgrp) FS(setsid) FS(kwaitpid) FS(execve) FS(rmdir) FS(mkdir) FS(rename) FS(kwritev) FS(kreadv) FS(kpread) FS(kpwrite) FS(pipe) FS(uname)
 #undef FS
 static const struct kimpl kimpls[] = {
 	{"kwrite", k_kwrite}, {"kread", k_kread}, {"_exit", k_exit}, {"getpid", k_getpid},
@@ -172,7 +174,12 @@ static const struct kimpl kimpls[] = {
 	{"chdir", k_chdir}, {"umask", k_umask}, {"unlink", k_unlink}, {"rmdir", k_rmdir},
 	{"mkdir", k_mkdir}, {"rename", k_rename}, {"kwritev", k_kwritev}, {"kreadv", k_kreadv},
 	{"kpread", k_kpread}, {"kpwrite", k_kpwrite}, {"pipe", k_pipe}, {"uname", k_uname},
-	{"lseek", k_lseek}, {"klseek", k_klseek},
+	{"lseek", k_lseek}, {"klseek", k_klseek}, {"_sigaction", k_sigaction},
+	{"sigprocmask", k_sigprocmask}, {"kill", k_kill}, {"incinterval", k_incinterval},
+	{"kfork", k_kfork}, {"_setpgid", k_setpgid}, {"_getpgrp", k_getpgrp}, {"_setsid", k_setsid},
+	{"socketpair", k_socketpair}, {"setuidx", k_setuidx}, {"setgidx", k_setgidx}, {"getgroups", k_getgroups}, {"chmod", k_chmod}, {"fchmod", k_fchmod}, {"chown", k_chown}, {"lchown", k_lchown}, {"fchown", k_fchown}, {"kftruncate", k_kftruncate}, {"ftruncate", k_ftruncate}, {"truncate", k_truncate}, {"fsync", k_fsync}, {"fchdir", k_fchdir}, {"link", k_link}, {"symlink", k_symlink}, {"creat", k_creat},
+	{"shutdown", k_shutdown},
+	{"kwaitpid", k_kwaitpid}, {"kwaitpid64", k_kwaitpid}, {"execve", k_execve},
 };
 
 /* ---------------------------------------------------------------- stubs */
@@ -221,7 +228,15 @@ long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6,
 	u64 i = kcall_idx;
 	scount[i]++;
 	if (!sfn[i]) {
-		eprintf("aixemu: unimplemented AIX kernel call %s(%lx, %lx, %lx, %lx)\n", snames[i], a0, a1, a2, a3);
+		/* Informational queries libc tolerates failing are reported only when
+		 * tracing; anything else once per name. */
+		static const char *const quiet[] = {"read_sysconfig", "vmgetinfo", "sys_parm", "sysconfig",
+						    "getdomainname", NULL};
+		int q = 0;
+		for (int k = 0; quiet[k]; k++)
+			q |= !strcmp(snames[i], quiet[k]);
+		if (trace || (!q && scount[i] == 1))
+			eprintf("aixemu: unimplemented AIX kernel call %s(%lx, %lx, %lx, %lx)\n", snames[i], a0, a1, a2, a3);
 		if (strict)
 			die("stopping (AIXEMU_STRICT)");
 		set_errno(109); /* ENOSYS */

@@ -62,3 +62,13 @@ libc computes `(mftb + _system_TB_config[0]) * Xint / Xfrac` ns, when
 | `getuidx(which)` | `ID_EFFECTIVE` 1, `ID_REAL` 2 |
 | `kopen(path, oflag, mode)` | AIX `O_*` values (macros.facts); `AT_FDCWD` is -2 |
 | `__libc_sbrk(incr)` | as sbrk (malloc) |
+| `kfork()` | fork |
+| `kwaitpid(int *status, pid, options, rusage, …)` | `WNOHANG` 1, `WUNTRACED` 2; status encoding as Linux, signal numbers AIX |
+| `_sigaction(sig, act, oact)` | `struct sigaction` 48 bytes: handler @0, `sa_mask` @8 (32 bytes), `int sa_flags` @40 |
+| `sigprocmask(how, set, oset)` | 64-bit sigset: signal *s* is bit *s*−1 of word 0 |
+| `incinterval(id, value, ovalue)` | `itimerstruc_t` {interval @0, value @16}, each {i64 s, i32 ns} |
+| `setuidx/setgidx(which, id)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
+| `socketpair`, `shutdown` | as Linux (ksh93 builds pipes from socket pairs) |
+
+`siginfo_t` (64 bytes): `si_signo` 0, `si_errno` 4, `si_code` 8, `si_pid` 12,
+`si_uid` 16, `si_status` 20. AIX signal numbers: sysroot/abi/macros.facts.

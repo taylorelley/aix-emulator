@@ -155,7 +155,11 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
 - [x] errno block, user-space loader block/callbacks, r19 init, millicode, page 0
 - [x] Clock (time base conversion), files/dirs (statx, getdirent, open, ...)
 - [x] IBM `ls` (incl. `-l`), IBM `ksh93` builtins, aixkit-built programs
-- [ ] fork/exec (exec of XCOFF re-enters aixemu), waitpid, signals
+- [x] fork/exec (exec of XCOFF re-enters aixemu; Linux programs run natively),
+      waitpid, signals (sigaction/sigprocmask/kill/itimer), pipes (socketpair)
+- [x] AIX root overlay (AIXEMU_ROOT): AIX system files such as /usr/ccs/lib/aix.mk
+- [x] IBM ksh93 running pipelines/AIX and Linux commands; IBM make
+- [ ] AIX signal context (ucontext) for handlers that inspect/modify it
 - [ ] load()/dlopen via loader callback 0 (locales, plugins)
 - [ ] _system_configuration contents, read_sysconfig, uname details
 - [ ] users/groups (getpwnam via AIX methods), sockets

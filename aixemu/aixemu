@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run a 64-bit AIX program on Linux:  aixemu/aixemu [--lib DIR]... PROGRAM [ARG]...
 # The program's libraries (libc.a, ...) are taken from --lib directories, then
-# AIXEMU_LIB (default: private/vm-ref, the user's own AIX libraries).
+# AIXEMU_LIB, a colon-separated list (default: private/vm-ref, the user's own
+# AIX libraries; build/libc holds the open-source libc).
 # AIXEMU_ROOT (default private/aixroot) overlays AIX system files: an absolute
 # path is looked up there first.
 # AIXEMU_TRACE=1 traces loading and kernel calls; AIXEMU_STRICT=1 stops at the

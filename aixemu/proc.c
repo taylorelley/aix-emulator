@@ -44,6 +44,9 @@ static void set_l2a(u64 l, u64 *aset)
 			aset[0] |= 1UL << (l2a(s) - 1);
 }
 
+u64 aixemu_set_a2l(const u64 *aset) { return set_a2l(aset); }
+void aixemu_set_l2a(u64 l, u64 *aset) { set_l2a(l, aset); }
+
 /* ---- handlers ---- */
 static u64 handler[65], hflags[65], hmask[65];
 

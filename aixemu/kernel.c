@@ -220,6 +220,10 @@ static u64 stub_for(const char *name)
 	for (size_t k = 0; k < sizeof kimpls / sizeof kimpls[0]; k++)
 		if (!strcmp(kimpls[k].name, name))
 			sfn[i] = kimpls[k].fn;
+	extern const struct kimpl aixemu_kimpls_ext[];
+	for (const struct kimpl *k = aixemu_kimpls_ext; !sfn[i] && k->name; k++)
+		if (!strcmp(k->name, name))
+			sfn[i] = k->fn;
 	return (u64)sdesc[i];
 }
 

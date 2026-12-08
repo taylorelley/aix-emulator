@@ -165,3 +165,28 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
 - [ ] users/groups (getpwnam via AIX methods), sockets
 - [ ] threads (libpthreads: thread_create etc.)
 - [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
+- [ ] Static constructors of loaded modules (tests/runtime ctors fails under
+      aixemu with IBM's libc and aixlibc alike)
+
+## Phase D: open-source libc (aixlibc)
+
+`libc/` builds a replacement `libc.a(shr_64.o)` from musl 1.2.6 plus AIX glue,
+so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
+
+- [x] musl compiled against the AIX-layout headers; kernel boundary through
+      AIX /unix imports; 574 kernel calls re-exported as on AIX
+- [x] AIX FILE/_iob over musl streams; __filbuf/__flsbuf for inline getc/putc
+- [x] __lc_ctype/__lc_charmap data for inline ctype/MB_CUR_MAX macros
+- [x] __setjmp table for IBM's static setjmp/longjmp stubs
+- [x] AIX locale numbering, nl_langinfo items, strftime %sD/%sT
+- [x] Large-file/64 names, stat64x, users (getpwuid etc.), BSD signals,
+      atomics, FP control, AIX security/user-database stubs
+- [x] libiconv.a(shr4_64.o) over libc's iconv
+- [x] IBM ls, ksh93, make and runtime tests pass on it (tests/libc/run.sh)
+- [ ] Threads: cooperate with libpthreads (per-thread errno, locks)
+- [ ] dlopen/load through the system loader callback
+- [ ] Sockets: verify the kernel socket-call contracts on AIX
+- [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
+      calls, regcmp/regex, utmp, getuinfo, ...
+- [ ] Run aixlibc on the AIX VM itself (LIBPATH) to check the kernel contracts
+- [ ] 32-bit libc (shr.o)

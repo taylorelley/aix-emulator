@@ -1,0 +1,104 @@
+# aixlibc — interface facts for an open-source AIX libc
+
+`libc/` builds `libc.a(shr_64.o)` (and `libiconv.a(shr4_64.o)`) for 64-bit
+AIX from musl 1.2.6 (MIT) and original code. These are the facts it depends
+on beyond the header layouts in `sysroot/abi/`. Sources: the private reference
+(AIX 7.2 TL4 SP2 libraries and headers, measured or read for
+interoperability) and behaviour observed on the AIX VM. No IBM code is
+reproduced. Measured layouts are in `libc/abi/aixlibc.facts`.
+
+## Linkage with the kernel
+
+- AIX's libc imports 671 symbols from `/unix` (`libc/unix.imp`); 574 of its
+  3,148 exports are those kernel symbols re-exported unchanged (`close`,
+  `kill`, `mmap`, `errno`, `environ`, ...).
+- Re-exported kernel *functions* carry storage class `SV3264` (system call)
+  in the loader section; kernel *data* (`errno`, `environ`,
+  `_system_configuration`, ...) is `UA`. A loader treats a `UA` import as data,
+  so functions must be imported with the `syscall3264` keyword.
+- The kernel's `errno` is the main thread's errno; programs reach it as the
+  data symbol `errno` or through `_Errno()`.
+- Kernel millicode (`___memmove64` etc.) is reached by absolute address
+  (`bla`), resolved at link time; it is never imported at run time, so the
+  run-time libc need not export it.
+
+## Data programs read directly
+
+| Symbol | Use by compiled code | Layout |
+|---|---|---|
+| `_iob` | `stdin`/`stdout`/`stderr` are `&_iob[0..2]` | 16 × 88-byte FILE (`sysroot/abi/stdio-file.facts`) |
+| `__lc_ctype`, `__lc_ctype_ptr` | `isalpha` etc. macros: `obj->mask[c]`, `obj->upper[c]`, `obj->lower[c]` for 0 ≤ c ≤ 256; `iswalpha` macros use `max_wc`, `qmask`, `qidx` | handle 24 bytes, `obj` at 0; `_LC_ctype_t` 144 bytes |
+| `__lc_charmap`, `__lc_charmap_ptr` | `MB_CUR_MAX` = `obj->cm_mb_cur_max` | `_LC_charmap_t` 160 bytes, `cm_mb_cur_max` at 104 |
+| `__setjmp` | IBM's static setjmp/longjmp stubs (below) | array of code addresses |
+
+## getc/putc macros
+
+AIX's `getc`/`putc` macros (thread-safe variants) first set the stream
+orientation in `_flag` (bits `0xC000`), then decrement `_cnt` and use
+`*_ptr++`, calling `__filbuf(f)` / `__flsbuf(c, f)` when `_cnt` goes
+negative.
+
+## setjmp/longjmp stubs in IBM programs
+
+IBM compilers link stubs from `libc.a(longjmp_64.o)` into programs. Each loads
+the address of libc's `__setjmp` into r9 and branches (`bctr`, caller's TOC
+and LR intact):
+
+- to `__setjmp[0]` with an operation code in r5 (also copied into CR6/CR7):
+  `setjmp` 2, `ukey_setjmp` 3 (r4 = jmp_buf + 684), `sigsetjmp` 6,
+  `_setjmpx` 8, `setjmpx` 10, `ukey_setjmpx` 11 (r4 = jmp_buf + 1028),
+  `sigsetjmpx` 14, `_longjmp` 16, `longjmp` 18, `siglongjmp` 22,
+  `_longjmpx` 24, `longjmpx` 26, `siglongjmpx` 30. Bit 0x10 marks a longjmp,
+  0x02 saving/restoring the signal mask, 0x04 the `sig` forms;
+- to `__setjmp[2]` for `_setjmp`.
+
+r3 is the jmp_buf and r4 the value (longjmp) or save-mask flag (sigsetjmp).
+The jmp_buf layout is private to libc.
+
+## Locale numbering
+
+- Categories: `LC_COLLATE` 0, `LC_CTYPE` 1, `LC_MONETARY` 2, `LC_NUMERIC` 3,
+  `LC_TIME` 4, `LC_MESSAGES` 5, `LC_ALL` −1; masks are not `1 << category`
+  (`LC_COLLATE_MASK` 1, `LC_CTYPE_MASK` 2, `LC_MESSAGES_MASK` 4,
+  `LC_MONETARY_MASK` 8, `LC_NUMERIC_MASK` 16, `LC_TIME_MASK` 32).
+- `nl_langinfo` items are small integers (`D_T_FMT` 1 … `NOEXPR` 62;
+  `sysroot/abi/macros.facts`); `CODESET` is "ISO8859-1" in the C locale.
+- `strftime` has two AIX conversions, `%sD` and `%sT`: the locale's short
+  date and short time (`%m/%d/%y`, `%H:%M` in the C locale). IBM's `ls -l`
+  uses `%b %e %sT`.
+
+## Startup and exit
+
+- libc's `__mod_init(phase)` is called by the exec initialisation routine
+  (r19) with phases 4 and 5 before any module initialisers
+  (`docs/abi/aixemu.md`).
+- crt0 writes `__crt0v`, `__malloc_user_defined_name`; reads `__n_pthreads`
+  (`docs/abi/crt0-64.md`).
+- `exit()` asks the system loader to run module terminators through the
+  per-process loader block at `*(&errno + 16)`: callback table at +8,
+  terminate entry at +80, called with the block.
+- The exec context holds argv at `&errno − 272 + 32`.
+
+## Kernel calls used (contracts beyond `docs/abi/aixemu.md`)
+
+Marked *(assumed)* where the contract is inferred, not yet observed on AIX.
+
+| Call | Contract |
+|---|---|
+| `getdirent64(fd, buf, n)` | AIX `struct dirent` records; returns bytes, 0 at end |
+| `statx(path, buf, len, cmd)`, `fstatx`, `statxat(dirfd, …)` | `STX_64X` 0x10 fills `stat64x` (64-bit `st_size` at 40), else `struct stat` |
+| `kopenxat(dirfd, path, flags, mode, ext)` | as openat |
+| `mmap(addr, len, prot, flags, fd, off)` | AIX `MAP_SHARED` 1, `MAP_PRIVATE` 2, `MAP_ANONYMOUS` 0x10, `MAP_FIXED` 0x100 |
+| `_poll(fds, nfds, timeout)` | `struct pollfd` as POSIX; high 16 bits of nfds count message queues; AIX `POLL*` bits |
+| `_select(nfds, r, w, e, tv)` | AIX `struct timeval` {i64 s; i32 µs} |
+| `_nsleep(req, rem)` | `timestruc_t` {i64 s; i32 ns} *(assumed)* |
+| `getrlimit64`/`setrlimit64(res, rl)` | {u64 cur, max}; AIX `RLIMIT_*` numbering; infinity 0x7fff…ffff |
+| `getuidx`/`setuidx(which, …)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
+| `kgetpgidx`, `kgetsidx`, `_sigsuspend`, `_sigpending`, `__semop`, `_thread_self` | as getpgid, getsid, sigsuspend, sigpending, semop, gettid *(assumed)* |
+| sockets (`connext`, `accept1`, `ngetsockname`, `_esendto`, `_enrecvfrom`, …) | as the BSD calls *(assumed; not yet exercised)* |
+
+## Clocks
+
+As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
+`_system_TB_config[0]`) × `Xint` / `Xfrac` (`_system_configuration` +116,
++120); `CLOCK_MONOTONIC` the same without the offset.

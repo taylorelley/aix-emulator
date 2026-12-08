@@ -1,6 +1,6 @@
 /* aixemu: run a 64-bit AIX (XCOFF64) program on Linux.
  *
- *   aixemu [--lib DIR]... PROGRAM [ARG]...
+ *   aixemu [--lib DIR[:DIR]...]... PROGRAM [ARG]...
  *
  * This loader is a Linux ppc64 (big-endian, ELFv1) program, run by QEMU's
  * user-mode emulator; AIX's 64-bit calling convention is ELFv1's, so the AIX
@@ -48,8 +48,15 @@ long aixemu_main(u64 *sp)
 	int nd = 0, i = 1;
 	char *argv0 = NULL;
 	for (; i < argc && argv[i][0] == '-'; i++) {
-		if (!strcmp(argv[i], "--lib") && i + 1 < argc && nd < 63)
-			dirs[nd++] = argv[++i];
+		if (!strcmp(argv[i], "--lib") && i + 1 < argc) {
+			/* a colon-separated list, searched in order */
+			for (char *d = argv[++i], *c; d && nd < 63; d = c) {
+				if ((c = strchr(d, ':')))
+					*c++ = 0;
+				if (*d)
+					dirs[nd++] = d;
+			}
+		}
 		else if (!strcmp(argv[i], "--argv0") && i + 1 < argc)
 			argv0 = argv[++i];
 		else if (!strcmp(argv[i], "--"))

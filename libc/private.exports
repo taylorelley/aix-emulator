@@ -1,0 +1,3 @@
+__aixlibc_iconv_open
+__aixlibc_iconv
+__aixlibc_iconv_close

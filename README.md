@@ -67,3 +67,11 @@ your AIX system into `private/vm-ref`, see `vm/fetch-ref.sh`). It needs
 `vm/build-qemu.sh` (for `qemu-ppc64`) and `tools/build-binutils-linux.sh`.
 IBM's own `ls` and `ksh93` run; see `docs/PLAN.md` (Phase C) for what is
 missing and `docs/abi/aixemu.md` for the interface facts it relies on.
+
+## aixlibc: an open-source AIX libc
+
+`libc/build.sh` builds a replacement for IBM's `libc.a(shr_64.o)` (and
+`libiconv.a`) from musl plus AIX-specific code, so AIX programs can run under
+aixemu with no IBM files: `AIXEMU_LIB=build/libc aixemu/aixemu PROGRAM`.
+IBM's own `ls`, `ksh93` and `make` run on it too (`tests/libc/run.sh`). See
+`libc/README.md` and `docs/abi/aixlibc.md`.

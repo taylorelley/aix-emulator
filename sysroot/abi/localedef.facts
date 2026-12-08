@@ -12,3 +12,4 @@ value _ISBLANK = 4
 offsetof _LC_ctype_t mask = 80
 sizeof _LC_ctype_t = 144
 value __builtin_offsetof(__typeof__(*__lc_ctype_ptr), obj) = 0
+sizeof _LC_ctype_objhdl_t = 24

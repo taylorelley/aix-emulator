@@ -1,0 +1,93 @@
+/* aixlibc: process start-up state, errno, and the AIX libc data that crt0
+ * and the loader use (docs/abi/crt0-64.md, docs/abi/aixemu.md). */
+#include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "kernel.h"
+#include "libc.h"
+#include "pthread_impl.h"
+
+/* ---- data crt0 writes or reads ---- */
+int __crt0v;                       /* crt0 interface version (0x06010000) */
+int __n_pthreads = -1;             /* -1: libpthreads not initialised */
+void *__malloc_user_defined_name;  /* crt0 stores its malloc hook name here */
+int __multi_threaded;
+
+/* ---- the main thread's descriptor (pthread_arch.h: __get_tp) ---- */
+struct pthread __aix_thread0_s __asm__("__aix_thread0");
+
+/* errno: the kernel keeps the main thread's errno in the /unix data symbol
+ * `errno`, which libc re-exports; _Errno() is how AIX programs reach it. */
+int *_Errno(void)
+{
+	return &__k_errno;
+}
+
+int *__errno_location(void)
+{
+	return &__k_errno;
+}
+weak_alias(__errno_location, ___errno_location);
+
+/* The exec context (r18) holds errno at +272 and argv at +32
+ * (docs/abi/aixemu.md). */
+static char **exec_argv(void)
+{
+	char *ctx = (char *)&__k_errno - 272;
+	return *(char ***)(ctx + 32);
+}
+
+static int started;
+hidden void __aix_locale_init(void);
+hidden void __aix_stdio_init(void);
+void __aix_setjmp_init(void);
+
+static void start(void)
+{
+	struct pthread *td = &__aix_thread0_s;
+	started = 1;
+	td->self = td;
+	td->prev = td->next = td;
+	td->detach_state = DT_JOINABLE;
+	td->tid = __k__getpid();
+	td->locale = &libc.global_locale;
+	td->robust_list.head = &td->robust_list.head;
+	libc.page_size = 4096;
+	libc.auxv = (size_t[2]){0, 0};
+
+	__progname = __progname_full = "";
+	char **argv = exec_argv();
+	if (argv && argv[0]) {
+		char *pn = argv[0];
+		__progname = __progname_full = pn;
+		for (size_t i = 0; pn[i]; i++)
+			if (pn[i] == '/')
+				__progname = pn + i + 1;
+	}
+	__aix_locale_init();
+	__aix_stdio_init();
+	__aix_setjmp_init();
+}
+
+/* __mod_init(phase): called by the loader's exec initialisation routine (r19)
+ * with phases 4 and 5 before any module initialisers run. */
+void __mod_init(int phase)
+{
+	if (!started)
+		start();
+}
+
+/* Called from exit(): let the system loader run module terminators
+ * (C++ static destructors of loaded modules). The loader's per-process block
+ * is at *(&errno + 16); its callback table at +8, terminate at +80. */
+hidden void __aix_term_modules(void)
+{
+	char *blk = *(char **)((char *)&__k_errno + 16);
+	if (!blk)
+		return;
+	char *tab = *(char **)(blk + 8);
+	if (!tab || !*(void **)(tab + 80))
+		return;
+	void (*term)(void *) = *(void (**)(void *))(tab + 80);
+	term(blk);
+}

@@ -13,3 +13,4 @@ value _ISBLANK
 offsetof _LC_ctype_t mask
 sizeof _LC_ctype_t
 value __builtin_offsetof(__typeof__(*__lc_ctype_ptr), obj)
+sizeof _LC_ctype_objhdl_t

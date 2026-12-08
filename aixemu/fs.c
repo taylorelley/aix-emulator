@@ -42,7 +42,7 @@ static long oflags_to_aix(u64 l)
 	return a;
 }
 
-static long dirfd_to_linux(long fd) { return (int)fd == -2 ? AT_FDCWD : fd; }
+long dirfd_to_linux(long fd) { return (int)fd == -2 ? AT_FDCWD : fd; }
 
 /* AIX root overlay: an absolute path P is AIXEMU_ROOT/P when that exists
  * (AIX system files such as /usr/ccs/lib/aix.mk, from the user's own AIX

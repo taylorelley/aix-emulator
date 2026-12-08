@@ -83,10 +83,15 @@ void kernel_setup(void);
 u64 kernel_init_routine(void);
 extern int trace;
 
+/* start.S */
+void aixemu_call_desc(u64 desc);
+
 /* xcoff.c */
 struct module;
 struct module *load_module(const char *spec, int is_exe);
 u64 module_entry(struct module *);
+struct module *module_exe(void);
+u64 module_symbol_addr(struct module *, const char *);
 void module_where(u64 addr, char *buf, size_t n);
 extern const char *const *lib_search;
 #endif

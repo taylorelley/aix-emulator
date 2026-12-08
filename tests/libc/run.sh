@@ -24,6 +24,10 @@ for t in libc jmp math int128 threads; do
   got=$(cd "$rt" && AIXEMU_LIB="$lib:." "$E" "./$t" 2>&1 | tail -1)
   if [[ $got == OK* ]]; then echo "PASS runtime $t"; else echo "FAIL runtime $t: $got"; fail=1; fi
 done
+# ctors: static constructors run before main (__rtinit). The OK line comes
+# first because the destructor's exit-time output follows it.
+got=$(cd "$rt" && AIXEMU_LIB="$lib:." "$E" "./ctors" 2>&1 | head -1)
+if [[ $got == OK* ]]; then echo "PASS runtime ctors"; else echo "FAIL runtime ctors: $got"; fail=1; fi
 
 # IBM's programs on the open libc (needs the user's private copies)
 if [[ -x "$root/private/vm-ref/bin/ls" ]]; then

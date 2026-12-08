@@ -165,8 +165,11 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
 - [ ] users/groups (getpwnam via AIX methods), sockets
 - [ ] threads (libpthreads: thread_create etc.)
 - [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
-- [ ] Static constructors of loaded modules (tests/runtime ctors fails under
-      aixemu with IBM's libc and aixlibc alike)
+- [x] Static constructors of the program image: aixemu's exec initialisation
+      now runs the `__rtinit` init entry before main and the fini entry at
+      exit (docs/abi/aixemu.md); the ctors test passes under aixemu with both
+      libcs and gates tests/libc/run.sh. Constructors of modules loaded via
+      load()/dlopen remain with those (unimplemented above).
 
 See docs/HANDOFF.md for setup on a new machine and the detailed TODO.
 

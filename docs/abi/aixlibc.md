@@ -196,14 +196,22 @@ loader resolves their `pthread_*` imports from our module, whose
   `pthread_attr_init/destroy/setstacksize/getstacksize/setdetachstate/getdetachstate`
   — plus the crt0 hook symbols `__pth_init` and `__pthread`.
   The rest of AIX's export list is not provided.
-- `__multi_threaded`/`__n_pthreads` are exported by `libc.a(shr_64.o)` only
-  (libc owns the single instances; imports bind per module). Consequence: a
-  program linked against an archive that exports them (e.g. the stub
-  `libpthreads.a` in the sysroot, which records the import from
-  `libpthreads.a(shr_xpg5_64.o)`) leaves that import unresolved when run
-  against our module — aixemu prints "not exported" for it. Harmless in v1:
-  nothing calls it; crt0 only passes `&__n_pthreads` to the exec-init
-  routine, which ignores it.
+- `__multi_threaded`/`__n_pthreads` are **re-exported** by this module:
+  imported from `libc.a(shr_64.o)` and listed in the export file (the
+  standard XCOFF re-export — the same mechanism libc uses for its kernel
+  imports — so libc still owns the single instances; the module's export
+  entries carry the `UA` data class, as our libc's re-exported kernel data
+  does). Not optional: a program linked `-lpthreads` has crt0's
+  `__n_pthreads` reference bound to this module (the link-time stub archive
+  exports it), and the real AIX loader **fails resolution outright** when
+  the module does not export it — observed on AIX 7.2 TL4 SP2: "Symbol
+  __n_pthreads (number 21) is not exported from dependent module
+  /tmp/aixkit-lib/libpthreads.a[shr_xpg5_64.o]". (Earlier ruling — "exported
+  by `libc.a(shr_64.o)` only, unresolved import is harmless" — was wrong:
+  harmless under aixemu's load-time warning, fatal under the real loader.)
+  The re-export is verified locally (module links clean, `-lpthreads` program
+  loads with no unresolved imports); the VM re-run is covered by checklist
+  item 4 below.
 - No `__tls_get_addr`/`__tls_get_mod` (no `__thread` support in v1; the
   per-thread state is the td behind r13, not ELF TLS).
 - crt0 hook chain (`docs/abi/crt0-64.md`): `libpthreads.a(init_64.o)` calls

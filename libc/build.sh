@@ -141,10 +141,20 @@ rm -f "$out/libiconv.a"
 
 # libpthreads.a(shr_xpg5_64.o): the pthread API over libc's private symbols.
 clang "${cflags[@]}" -c "$root/libc/pthread/shr_xpg5_64.c" -o "$out/pthread.o"
-{ echo '#! libc.a(shr_64.o)'; grep '^__aixlibc_pthread_' "$root/libc/private.exports"; } > "$out/pthread.imp"
+# __n_pthreads/__multi_threaded are re-exported, not defined here: a program
+# linked -lpthreads has crt0's __n_pthreads reference bound to this module
+# (the link-time stub archive exports it), and the real AIX loader FAILS
+# resolution when the module does not export it (observed on AIX 7.2 TL4
+# SP2: "Symbol __n_pthreads (number 21) is not exported from dependent
+# module .../libpthreads.a[shr_xpg5_64.o]"). Import both from libc.a(shr_64.o)
+# and list them in the export file -- the standard XCOFF re-export (the same
+# mechanism libc uses for its kernel imports), so libc keeps the single
+# instances.
+{ echo '#! libc.a(shr_64.o)'; grep '^__aixlibc_pthread_' "$root/libc/private.exports"
+  printf '__n_pthreads\n__multi_threaded\n'; } > "$out/pthread.imp"
 comm -12 <(sort "$root/libc/pthread/implemented.exports") \
          <(awk '!/^#/{print $1}' "$root/sysroot/libs/libpthreads.a/shr_xpg5_64.o.exports" | sort -u) > "$out/pthread.exp"
-printf '__pth_init\n__pthread\n' >> "$out/pthread.exp"
+printf '__pth_init\n__pthread\n__n_pthreads\n__multi_threaded\n' >> "$out/pthread.exp"
 "$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/pthread.imp" -bE:"$out/pthread.exp" -o "$out/shr_xpg5_64.o" "$out/pthread.o"
 rm -f "$out/libpthreads.a"
 "$tc-ar" -X64 rc "$out/libpthreads.a" "$out/shr_xpg5_64.o"

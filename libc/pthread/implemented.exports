@@ -1,8 +1,10 @@
 # libpthreads.a(shr_xpg5_64.o) (ours): the v1 implemented export set.
 # Names only; every name is a subset of the open export list
 # sysroot/libs/libpthreads.a/shr_xpg5_64.o.exports (names + storage classes,
-# per docs/PROVENANCE.md). __multi_threaded/__n_pthreads are deliberately
-# absent: libc owns the single instances (docs/abi/aixlibc.md).
+# per docs/PROVENANCE.md). __multi_threaded/__n_pthreads are not implemented
+# here: libc owns the single instances and this module re-exports them
+# (imported from libc.a(shr_64.o); appended explicitly in libc/build.sh --
+# the real AIX loader fails resolution without the re-export).
 pthread_create
 pthread_join
 pthread_detach

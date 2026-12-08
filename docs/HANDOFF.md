@@ -1,0 +1,193 @@
+# Handoff: state of the project and what to do next
+
+For an agent picking this up with access to both repositories:
+
+- `taylorelley/aix-emulator` (public, this repo): clean-room OSS code only.
+- `taylorelley/aix-emulator-private` (private): IBM AIX 7.2 TL4 SP2 reference
+  material. It is checked out as `private/` inside this repo, which ignores it.
+
+Read `README.md`, `docs/PLAN.md` (phases and checkboxes), `docs/PROVENANCE.md`
+(the clean-room rules) and `libc/README.md` first.
+
+## Hard rules
+
+1. **Nothing IBM-derived enters this repo.** That covers ISOs, `.bff` files,
+   IBM libraries, binaries, headers, disassembly and decompiled code. Only
+   interface facts may be committed: symbol names, constants, struct layouts
+   and observed behaviour. Record each fact in `docs/abi/*.md` or
+   `*/abi/*.facts`, following `docs/PROVENANCE.md`.
+2. **Do not decompile or disassemble IBM code to write ours.** You may measure
+   layouts with `tools/abicheck.py`, list exports, and run probes on the AIX
+   VM.
+3. **IBM material goes in `private/`**, committed and pushed to the private
+   repo if it should travel. `private/vm/`, which holds the disk images and
+   the SSH key, is never pushed anywhere.
+4. **Never modify or push `build/qemu-aix`.** It is a checkout of
+   spuhpointer/qemu pinned by `vm/build-qemu.sh`.
+5. **Commits:** use the repo-local identity
+   `git -c user.name=Taylor -c user.email=<owner email>`. Ask the owner for the
+   email; do not send it to any other service. End each message with the
+   session's attribution lines.
+
+## Setting up a new machine
+
+```sh
+git clone https://github.com/taylorelley/aix-emulator.git aix && cd aix
+git clone https://github.com/taylorelley/aix-emulator-private.git private
+cat private/packages/bos.parts/bos.* > private/packages/bos
+(cd private/packages && sha256sum -c bos.parts/SHA256)
+
+tools/build-binutils.sh          # AIX-target binutils -> build/toolchain
+tools/build-binutils-linux.sh    # for aixemu
+tools/mksysroot.sh               # open sysroot -> build/sysroot
+tools/mkkit.sh                   # clang-based kit -> build/aixkit
+tools/build-libcxx.sh
+vm/build-qemu.sh                 # QEMU fork -> build/qemu-aix/dist (qemu-ppc64 for aixemu)
+tools/import-musl.sh             # musl 1.2.6 -> build/src
+aixemu/build.sh
+libc/build.sh                    # -> build/libc/{libc.a,libiconv.a}, build/libc/missing
+```
+
+Regression suites. All of these passed at commit `3648442`:
+
+| Command | Expected |
+|---|---|
+| `tools/check.sh` | all ok (ABI facts, runtime builds) |
+| `tests/aixemu/run.sh` | 7 PASS (IBM libc from `private/`) |
+| `tests/libc/run.sh` | 12 PASS (open libc, no IBM files) |
+
+The AIX VM is optional and is needed only to verify facts on real AIX. It is
+not in either repo. Reinstall it with `vm/README.md` and the ISOs, or copy
+`private/vm/` directly from the original machine. `vm/remote.sh` runs commands
+on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
+
+## Where things stand
+
+- **Phases A–C:** cross toolchain, open sysroot and kit. C and C++ programs
+  built on Linux run on real AIX 7.2.
+- **aixemu:** runs 64-bit XCOFF programs on Linux under qemu-ppc64. It
+  supports fork/exec, signals, pipes, the AIX root overlay, and kernel threads
+  over Linux clone with per-thread errno. Facts are in `docs/abi/aixemu.md`.
+- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,468 of the
+  3,148 exports of IBM's `libc.a(shr_64.o)`, and `build/libc/missing` lists
+  the rest. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
+  real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
+- **Limits:** libc is single-threaded internally, and there is no 32-bit
+  libc yet.
+
+## TODO, in priority order
+
+### 1. Open libpthreads (`libpthreads.a(shr_xpg5_64.o)`)
+
+The goal is for threaded programs to run on aixlibc, starting with the
+runtime `net` test. IBM's libpthreads depends on undocumented libc hooks, so
+we ship our own.
+
+- [ ] **Thread start.** Implement `pthread_create` in libc as a private
+      export over `thread_create(0,0)` and `thread_setstate`.
+      - The `tstate` layout is in `docs/abi/aixlibc.md` under *Kernel
+        threads*: gpr1 = stack, gpr2 = TOC, gpr3 = argument, gpr13 = thread
+        pointer, iar = entry, and `errnop_addr` pointing at a per-thread
+        errno.
+      - The thread exits through `thread_terminate()`.
+      - Probes that already work are `tests/aixemu/progs/kthread*.c`.
+- [ ] **Thread pointer.** Change `__get_tp` in `libc/arch/aix/pthread_arch.h`
+      to read r13 instead of returning `__aix_thread0`. Set r13 for the main
+      thread at startup (`libc/src/aix/start.c`). Make `_Errno` and
+      `__errno_location` return the per-thread errno.
+- [ ] **Wait and wake.** Implement `SYS_futex` (wait/wake only) in
+      `libc/src/aix/syscall.c`.
+      - Use a per-thread pipe with a waiter table keyed by address. Do not
+        use `thread_tsleep`/`thread_twakeup`: their contract is not
+        established (see the notes in `docs/abi/aixlibc.md`).
+      - Once that works, replace the no-op `__lock`/`__unlock`/`__synccall`
+        and `__clone` stubs in `libc/src/aix/thread.c` with musl's real
+        implementations. Set `libc.need_locks` when the first thread is
+        created.
+- [ ] **AIX object layouts.** Programs use AIX's `<pthread.h>` static
+      initializers, whose sizes and flag words are below. Map the AIX
+      objects onto musl's internals with a lazy-initialised shadow, or use
+      the words directly. Measure each layout with `tools/abicheck.py` (spec
+      in `libc/abi/`) before relying on it.
+
+      | Object | Size | Static-initializer flag |
+      |---|---|---|
+      | mutex | 64 | word[1] = 2 |
+      | cond | 48 | word[4] = 2 |
+      | rwlock | 80 | word[0] = 2 |
+      | once | 72 | word[5] = 2 |
+      | barrier | 40 | |
+      | spinlock | 24 | |
+
+      `pthread_t` is an unsigned int; `pthread_attr_t` is a `void*`.
+- [ ] **The library module.** Build `libpthreads.a(shr_xpg5_64.o)` as a thin
+      re-export of libc's private `__aixlibc_pthread_*` symbols, the same way
+      `libc/iconv/shr4_64.c` builds libiconv. Take the export list from
+      `private/sysroot/usr/lib/libpthreads.a` and commit names only.
+- [ ] **crt0 hooks.** crt0 reads `__n_pthreads` and calls `__pth_init` /
+      `__pthread` when a program links pthreads. Facts are in
+      `docs/abi/crt0-64.md`; verify the details on the VM.
+- [ ] **aixemu support.** Check that thread-directed signals
+      (`thread_kill`) and exit while other threads are running behave
+      correctly. Kernel threads are already implemented in `aixemu/ext.c`.
+- [ ] **Tests.** Add a threaded runtime test (mutex, cond, join and TLS
+      errno) to `tests/libc/run.sh`, and run it on the VM with `LIBPATH`.
+
+### 2. Sockets
+
+- [ ] Verify the kernel socket calls on the VM with probes: `connext`,
+      `accept1`, `ngetsockname`, `_esendto`, `_enrecvfrom` and the others.
+      They are currently marked *(assumed)* in `docs/abi/aixlibc.md`.
+- [ ] Fix the dispatcher in `libc/src/aix/syscall.c` and aixemu's handlers to
+      match what the probes show.
+- [ ] Get the runtime `net` test passing under aixemu and on the VM.
+
+### 3. dlopen / load
+
+- [ ] Find out how IBM's libc reaches the system loader for
+      `load`/`loadbind`/`unload`/`dlopen`. Treat it as a black box: probe the
+      loader callback block at `*(&errno + 16)`, whose terminate entry at +80
+      is already used by `exit`. Record the contract in
+      `docs/abi/aixlibc.md`.
+- [ ] Replace the `dlopen` stubs in `compat.c`. Implement the matching
+      callback in aixemu (`aixemu/xcoff.c` already loads modules).
+
+### 4. Missing exports
+
+- [ ] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
+      binaries in `private/` to choose the order. Next up:
+      - the `__x*` locale-object variants;
+      - `regcmp`/`regex`;
+      - utmp/utmpx;
+      - `getuinfo`;
+      - the remaining security/user-database calls (returning ENOSYS or
+        empty results is acceptable where behaviour is undocumented).
+
+### 5. aixemu gaps
+
+- [ ] C++ static constructors: the runtime `ctors` test fails under aixemu
+      with any libc. The likely cause is module init/term ordering in the
+      exec initialisation routine.
+- [ ] Optional: increase the coverage of the IBM command set under aixemu
+      (run more binaries from `private/` and fix what breaks).
+
+### 6. 32-bit libc (`libc.a(shr.o)`)
+
+- [ ] Build musl for `powerpc-ibm-aix` with 32-bit layouts. This needs a
+      32-bit sysroot ABI pass, because most layouts differ from 64-bit.
+- [ ] Needed so that 32-bit IBM tools (`echo`, `head`, `cat`) work under
+      `LIBPATH` on the VM and under aixemu, which would also need 32-bit
+      support (qemu-ppc).
+
+## Working notes
+
+- `libc/build.sh --probe` compiles without linking, which is a quick way to
+  check for errors.
+- Override a musl file by putting a copy at the same path under `libc/src/`.
+  For AIX-only code use `libc/src/aix/`. Source edits to musl go through
+  `libc/patch-stage.py` (EDITS list).
+- If a kernel function is re-exported without the `syscall3264` class, the
+  loader treats it as data and the program jumps to 0.
+- A fact counts as verified only after a probe on the VM. Mark unverified
+  contracts *(assumed)* in the docs.
+- Commit at each working checkpoint, with the suites green.

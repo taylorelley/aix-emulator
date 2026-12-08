@@ -168,6 +168,8 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
 - [ ] Static constructors of loaded modules (tests/runtime ctors fails under
       aixemu with IBM's libc and aixlibc alike)
 
+See docs/HANDOFF.md for setup on a new machine and the detailed TODO.
+
 ## Phase D: open-source libc (aixlibc)
 
 `libc/` builds a replacement `libc.a(shr_64.o)` from musl 1.2.6 plus AIX glue,

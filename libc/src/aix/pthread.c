@@ -195,8 +195,102 @@ void __aix_td_put(struct aix_td *td)
 	free(td);
 }
 
+static int threads_init_done;
 void __aix_lock_threads(void)
 {
-	/* Task 2: set libc.need_locks on the first thread create, so libc's
-	 * internal locks become real. Task 1: no-op. */
+	/* Called by every create before the first td is taken. The test-then-set
+	 * is not atomic, but the race is benign: both writers store the same
+	 * value, and need_locks only ever goes 0 -> 1 here. */
+	if (!threads_init_done) {
+		threads_init_done = 1;
+		libc.need_locks = 1;   /* musl internals (mallocng, stdio) lock now */
+	}
 }
+
+/* ---- sync objects on AIX words ----
+ *
+ * Layouts are measured facts (docs/abi/aixlibc.md § Pthread object layouts;
+ * libc/abi/pthread_objects.facts): every object is an array of 64-bit words
+ * and its static-initializer flag is one word set to 2 (mutex word[1], once
+ * word[5]; spinlock and barrier have no initializer at all). The live state
+ * lives in other words, so a statically initialised object is never touched.
+ *
+ * The live flag is a 4-byte LL/SC word, so it occupies one half of its
+ * 64-bit word; which half depends on the machine's endianness. The facts pin
+ * only the sizes and the flag words, not where a lock state sits, so the
+ * half is ours to choose — every access below uses the same expression, and
+ * that is what makes the two ends agree. */
+#define MT_LOCK(m) ((volatile int *)((long *)(m) + 2))
+#define ON_LOCK(o) ((volatile int *)((long *)(o) + 7))
+#define ON_DONE(o) (((long *)(o))[6])
+#define SP_LOCK(s) ((volatile int *)(s))
+
+int __aixlibc_pthread_mutex_init(void *m, const void *attr)
+{
+	long *w = m;
+	(void)attr;              /* Task 4 reads the mutex attributes */
+	if (w[1] == 2) return 0; /* PTHREAD_MUTEX_INITIALIZER: already ready */
+	w[2] = 0;                /* unlocked */
+	return 0;
+}
+
+int __aixlibc_pthread_mutex_lock(void *m)
+{
+	while (a_cas(MT_LOCK(m), 0, 1))
+		for (int i = 0; i < 64; i++) a_barrier();
+	return 0;
+}
+
+int __aixlibc_pthread_mutex_unlock(void *m)
+{
+	a_pre_llsc();
+	*MT_LOCK(m) = 0;
+	return 0;
+}
+
+int __aixlibc_pthread_mutex_trylock(void *m)
+{
+	return a_cas(MT_LOCK(m), 0, 1) ? EBUSY : 0;
+}
+
+int __aixlibc_pthread_mutex_destroy(void *m) { (void)m; return 0; }
+
+int __aixlibc_pthread_once(void *o, void (*fn)(void))
+{
+	/* Waiters spin here; Task 3 replaces the spin with a futex wait. */
+	__lock(ON_LOCK(o));
+	if (!ON_DONE(o)) {
+		fn();
+		ON_DONE(o) = 1;
+	}
+	__unlock(ON_LOCK(o));
+	return 0;
+}
+
+int __aixlibc_pthread_spin_init(void *s, int pshared)
+{
+	(void)pshared;
+	*(long *)s = 0;          /* word[0]: unlocked (no static-init flag) */
+	return 0;
+}
+
+int __aixlibc_pthread_spin_lock(void *s)
+{
+	while (a_cas(SP_LOCK(s), 0, 1))
+		for (int i = 0; i < 64; i++) a_barrier();
+	return 0;
+}
+
+int __aixlibc_pthread_spin_trylock(void *s)
+{
+	return a_cas(SP_LOCK(s), 0, 1) ? EBUSY : 0;
+}
+
+int __aixlibc_pthread_spin_unlock(void *s)
+{
+	a_pre_llsc();
+	*SP_LOCK(s) = 0;
+	return 0;
+}
+
+int __aixlibc_pthread_spin_destroy(void *s) { (void)s; return 0; }

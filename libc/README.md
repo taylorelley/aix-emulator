@@ -3,7 +3,8 @@
 An open-source C library for 64-bit AIX: a replacement for IBM's
 `libc.a(shr_64.o)` (and `libiconv.a(shr4_64.o)`) that unmodified AIX programs
 load at run time. With it, AIX programs run under `aixemu` on Linux with no
-IBM files at all; IBM's own `ls`, `ksh93` and `make` run on it as well.
+IBM files at all; IBM's own `ls`, `ksh93` and `make` run on it as well, both under aixemu and
+on a real AIX 7.2 system (via `LIBPATH`).
 
     libc/build.sh          # -> build/libc/libc.a, build/libc/libiconv.a
     tests/libc/run.sh      # build, then run programs on it under aixemu

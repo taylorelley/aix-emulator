@@ -18,9 +18,10 @@ reproduced. Measured layouts are in `libc/abi/aixlibc.facts`.
   so functions must be imported with the `syscall3264` keyword.
 - The kernel's `errno` is the main thread's errno; programs reach it as the
   data symbol `errno` or through `_Errno()`.
-- Kernel millicode (`___memmove64` etc.) is reached by absolute address
-  (`bla`), resolved at link time; it is never imported at run time, so the
-  run-time libc need not export it.
+- Kernel millicode (`___memmove64` etc.) is called by absolute address
+  (`bla`), but programs still import these names from libc at run time and
+  the AIX loader requires libc to export them: they are imported from `/unix`
+  at their addresses (class `XO`) and re-exported.
 
 ## Data programs read directly
 

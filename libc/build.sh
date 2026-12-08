@@ -82,13 +82,25 @@ echo "compiled $(wc -l < "$out/sources") files, $fail failed (see $out/failures.
 [[ ${1:-} == --probe ]] && exit 0
 [[ $fail == 0 ]] || exit 1
 
+# clang lowers block copies/clears to the millicode names ___memmove64 and
+# ___bzero64. libc re-exports the kernel's millicode (absolute addresses) for
+# programs, so its own calls are renamed to private copies (aix/millicode.c).
+for o in "$out"/obj/*.o; do
+  if "$tc-nm" "$o" 2>/dev/null | grep -q ' U \.___\(memmove\|bzero\)64$'; then
+    "$tc-objcopy" --redefine-sym .___memmove64=.__aixlibc_memmove64 --redefine-sym ___memmove64=__aixlibc_memmove64 \
+                  --redefine-sym .___bzero64=.__aixlibc_bzero64 --redefine-sym ___bzero64=__aixlibc_bzero64 "$o"
+  fi
+done
+
 # Link libc.a(shr_64.o). Exports: every name AIX's libc exports that we either
 # define or pass through from the kernel (libc/unix.imp), nothing else.
 rm -f "$out/libmusl.a"
 "$tc-ar" -X64 rcs "$out/libmusl.a" "$out"/obj/*.o
 awk '!/^#/ {print $1}' "$root/libc/unix.imp" | sort -u > "$out/kernel"
-# Kernel millicode (absolute XO symbols) is reached by address, never imported.
-grep -v ' XO ' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1}' | sort -u > "$out/aix-exports"
+awk '{print $1}' "$root/sysroot/libs/libc.a/shr_64.o.exports" | sort -u > "$out/aix-exports"
+# Kernel millicode: absolute (XO) symbols, imported at their addresses and
+# re-exported; programs import them from libc by name.
+grep ' XO ' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1}' | sort -u > "$out/xo"
 # Objects that define a kernel pass-through name are left out (the kernel's
 # own call is exported instead, as AIX does).
 : > "$out/linkobjs"; : > "$out/dropped"
@@ -102,14 +114,18 @@ done
 # Kernel functions are imported as system calls (storage class SV3264, as in
 # AIX's libc); kernel data (the UA exports, e.g. errno) as plain symbols.
 grep ' UA' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1}' | sort -u > "$out/kdata"
-{ echo '#! /unix'; grep -v '^#' "$root/libc/unix.imp" | while read -r n; do
+# Millicode goes under a bare "#!": absolute imports bound to no module, as in
+# AIX's libc (AIX's loader checks an address against /unix's if one is named).
+{ echo '#!'; grep ' XO ' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1, $3}'
+  echo '#! /unix'
+  grep -v '^#' "$root/libc/unix.imp" | while read -r n; do
     if grep -qxF "$n" "$out/kdata"; then echo "$n"; else echo "$n syscall3264"; fi
   done; } > "$out/unix.imp"
 "$tc-nm" -g --defined-only -P $(cat "$out/linkobjs") 2>/dev/null | awk '{print $1}' | sort -u > "$out/defined"
-sort -u "$out/defined" "$out/kernel" | comm -12 - "$out/aix-exports" > "$out/exports"
+sort -u "$out/defined" "$out/kernel" "$out/xo" | comm -12 - "$out/aix-exports" > "$out/exports"
 comm -23 "$out/aix-exports" "$out/exports" > "$out/missing"
 cat "$root/libc/private.exports" >> "$out/exports"
-"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/unix.imp" -bE:"$out/exports" \
+"$tc-ld" -b64 -bM:SRE -bnoentry -blibpath:/usr/lib:/lib -bI:"$out/unix.imp" -bE:"$out/exports" \
   -o "$out/shr_64.o" $(cat "$out/linkobjs") "$root/build/sysroot/usr/lib/libgcc.a" 2> "$out/link.log" \
   || { cat "$out/link.log"; exit 1; }
 rm -f "$out/libc.a"

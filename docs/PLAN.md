@@ -188,5 +188,6 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [ ] Sockets: verify the kernel socket-call contracts on AIX
 - [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
       calls, regcmp/regex, utmp, getuinfo, ...
-- [ ] Run aixlibc on the AIX VM itself (LIBPATH) to check the kernel contracts
+- [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
+      IBM ls, ksh93, make work on real AIX 7.2 with it
 - [ ] 32-bit libc (shr.o)

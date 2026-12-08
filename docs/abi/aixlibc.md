@@ -119,3 +119,31 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   caller's id (the kernel export is `_thread_self`, not `thread_self`).
 - `thread_tsleep`/`thread_twakeup` returned immediately in every probe; their
   contract is not established, so aixlibc does not use them.
+
+## Pthread object layouts
+
+Measured with `tools/abicheck.py libc/abi/pthread_objects.spec --sysroot
+private/sysroot` against the AIX 7.2 reference headers; the numbers are
+committed in `libc/abi/pthread_objects.facts`. Each sync object is a struct of
+`long` words (64-bit); the static-initializer flag is a single word set to
+`_PTH_FLAGS_INIT` (= `_PTH_FLAGS_INIT64` = 2). The flag word and value below
+are read from the header initializers — **measured-from-headers, not yet
+behaviour-verified on AIX**.
+
+| Type | Size (B) | Word array (private header) | Flag word | Static initializer |
+|---|---|---|---|---|
+| `pthread_mutex_t` | 64 | `__mt_word[8]` | `[1]` = 2 | `PTHREAD_MUTEX_INITIALIZER` |
+| `pthread_cond_t` | 48 | `__cv_word[6]` | `[4]` = 2 | `PTHREAD_COND_INITIALIZER` |
+| `pthread_rwlock_t` | 80 | `__rw_word[10]` | `[0]` = 2 | `PTHREAD_RWLOCK_INITIALIZER` |
+| `pthread_barrier_t` | 40 | `__br_word[5]` | — | none in headers |
+| `pthread_once_t` | 72 | `__on_word[9]` | `[5]` = 2 | `PTHREAD_ONCE_INIT` |
+| `pthread_spinlock_t` | 24 | `__sp_word[3]` | — | none in headers |
+
+- `pthread_t` is `unsigned int` (4 bytes); `pthread_attr_t` and the other attr
+  types are `void *` (8 bytes).
+- `pthread_barrier_t` and `pthread_spinlock_t` have no static-initializer macro
+  in the reference headers; they must be set up with `pthread_barrier_init` /
+  `pthread_spin_init`.
+- The private headers name the word arrays (`__mt_word`, …); the open overlay
+  (`sysroot/include-aix/bits/alltypes.h.in`) declares the same sizes as
+  `struct { long __opaque[N]; }`. Sizes agree; only the member names differ.

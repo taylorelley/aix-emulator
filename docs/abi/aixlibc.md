@@ -97,7 +97,74 @@ Marked *(assumed)* where the contract is inferred, not yet observed on AIX.
 | `getrlimit64`/`setrlimit64(res, rl)` | {u64 cur, max}; AIX `RLIMIT_*` numbering; infinity 0x7fff…ffff |
 | `getuidx`/`setuidx(which, …)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
 | `kgetpgidx`, `kgetsidx`, `_sigsuspend`, `_sigpending`, `__semop`, `_thread_self` | as getpgid, getsid, sigsuspend, sigpending, semop, gettid *(assumed)* |
-| sockets (`connext`, `accept1`, `ngetsockname`, `_esendto`, `_enrecvfrom`, …) | as the BSD calls *(assumed; not yet exercised)* |
+| sockets (`connext`, `accept1`, `ngetsockname`, `_esendto`, `_enrecvfrom`, …) | as the BSD calls; contracts verified on AIX 7.2 — see § Sockets below |
+
+Successful kernel calls **never clear `errno`**: a failed call's errno
+persists through every later success (observed repeatedly on the AIX 7.2 VM
+— probes ksocket-io, ksockopts, kloader-dl). Neither aixlibc nor probe code
+may assume `errno == 0` after a successful call.
+
+## Sockets (verified on the AIX 7.2 TL4 SP2 VM, 2026-12-09)
+
+Probes: `tests/aixemu/progs/ksocket-basic.c`, `ksocket-io.c`,
+`ksocket-opts.c` (kernel calls imported from `/unix` via
+`tests/aixemu/progs/ksocket.imp`), plus `krecvfrom.c` and `ksockopts.c`,
+which compare the raw kernel entries against the public IBM libc calls as
+oracle. Contracts:
+
+- Lifecycle as the BSD calls: `socket`/`bind`/`listen`/`connext`/`accept1`.
+  `connext` on a closed port fails r=-1 with the observed errno 78 (recorded
+  as observed; note `sysroot/abi/macros.facts` maps 78 to `ETIMEDOUT` and
+  79 to `ECONNREFUSED` — the symbol mapping is not settled, the number is
+  the fact). `accept1` on a bound-but-not-listening fd: errno 22 (EINVAL).
+  `shutdown` on an unconnected socket: errno 76 (ENOTCONN).
+- `accept1(fd, sockaddr *, len *)` fills the peer address and `*len`
+  (observed `*len`=16, family AF_INET=2, full addr).
+- `ngetsockname`/`ngetpeername` fill the full address (port + addr),
+  `*len`=16.
+- `_esend`/`_erecv` return byte counts; data exact. `_esendto` returns the
+  byte count. `_esendmsg`/`_enrecvmsg`: r = total bytes across the iov,
+  data exact, `msg_flags`=0.
+- `_enrecvfrom(fd, buf, len, flags, from, fromlen)`: this layout is correct
+  (krecvfrom: the 5-arg form without the flags slot fails outright —
+  r=-1/EAGAIN, consumes nothing; a swapped out-arg form "receives" data but
+  never fills the address).
+- **Connected TCP sockets never fill the sender address**: r = byte count,
+  `*fromlen`=0, `from` untouched — identical through the public IBM libc
+  `recvfrom`, so this is genuine AIX semantics (POSIX leaves the from
+  address unspecified for connected sockets), not a probe or dispatcher
+  artifact.
+- Unconnected UDP **does** fill the sender address (family, port, addr,
+  `*fromlen`=16). Raw-vs-public difference: the raw kernel entry sets
+  `sin_len`=16; IBM libc's public `recvfrom` leaves `sin_len`=0. Everything
+  else is byte-identical.
+- `fromlen` is honoured as in-capacity: in=0 → no fill, out=0 (AIX does
+  *not* report the needed length like Linux); in=4 → partial fill
+  (`sin_len`/family/port written, addr left 0), out=16; in≥16 → full fill,
+  out=16.
+- NULL `from`/`fromlen` is accepted on TCP and UDP, raw and public (data
+  still received, no fault).
+- `getsockopt` read-backs are option-specific encodings (ksockopts): for
+  the SOL_SOCKET boolean flags (SO_DEBUG, SO_REUSEADDR, SO_KEEPALIVE,
+  SO_BROADCAST, SO_REUSEPORT) the value is **the option NUMBER when the
+  option is enabled (any non-zero set), 0 when disabled** — not an echo
+  (SO_DEBUG set(2) reads back 1). Numeric and type options return real
+  values: RCVBUF/SNDBUF default 16384, set/get exact (no doubling);
+  SO_TYPE 1 (TCP) / 2 (UDP); SO_ERROR 0.
+- The public IBM libc `getsockopt` does **not** transform: it returns the
+  same option-number encodings, and raw-set/public-get and public-set/
+  raw-get are mutually visible in both directions. Our pass-through
+  dispatcher is correct.
+- `getsockopt` optlen contract: writes min(optlen, 4) bytes of the value
+  (most-significant first), sets `*optlen` = min(optlen, 4), returns 0 even
+  for optlen < 4.
+- SO_KEEPALIVE is TCP-only: setting it on a UDP socket fails r=-1, errno 22
+  (EINVAL).
+- AIX `EADDRINUSE` is **67** (matches `sysroot/abi/macros.facts`).
+  SO_REUSEADDR/SO_REUSEPORT: `setsockopt` succeeds and the kernel stores the
+  option (read-back = the option number), but on AIX 7.2 they do **not**
+  permit two live binds to the same addr:port — a second bind with either
+  option set still fails with EADDRINUSE (TCP and UDP).
 
 ## Clocks
 
@@ -115,7 +182,9 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   `policy` 648, `priority` 652, `flags` 656, `flagmask` 660, `userdata` 664,
   `sigaltstack` 680, `ptid` 744. A thread runs with gpr1 (stack), gpr2 (TOC),
   gpr3 (argument) and gpr13 as given and starts at `iar`; `msr` 0 is accepted.
-- The kernel stores the thread's errno at `**errnop_addr`.
+- The kernel stores the thread's errno at `**errnop_addr` — and writes it
+  **unconditionally**: a NULL `errnop_addr` SIGSEGVs on AIX (observed on the
+  VM, probe r13.c); aixemu tolerates NULL.
 - `thread_terminate()` ends the calling thread; `_thread_self()` returns the
   caller's id (the kernel export is `_thread_self`, not `thread_self`).
 - `thread_tsleep`/`thread_twakeup` returned immediately in every probe; their
@@ -123,7 +192,10 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
 - r13 is the AIX 64-bit thread pointer: reserved register, preserved across
   function calls, not restored across system calls (AIX 7.2 register-
   convention docs). Verified stable across calls and kernel calls under
-  aixemu with tests/aixemu/progs/r13.c; *(VM verification pending)*.
+  aixemu with tests/aixemu/progs/r13.c, and on the AIX 7.2 VM with the
+  same probe: the main thread starts with the sentinel value
+  `0xbadc0ffee0ddf00d`, stable across calls; a worker's r13 (set from
+  tstate gpr13) is stable across function calls AND kernel calls (close).
 - The thread-start contract aixlibc uses: tstate gpr1 = stack, gpr2 = TOC,
   gpr3 = argument, gpr13 = thread pointer, iar = entry; `errnop_addr` at
   +576 points at a word holding the address of the thread's errno cell, and
@@ -150,16 +222,18 @@ private/sysroot` against the AIX 7.2 reference headers; the numbers are
 committed in `libc/abi/pthread_objects.facts`. Each sync object is a struct of
 `long` words (64-bit); the static-initializer flag is a single word set to
 `_PTH_FLAGS_INIT` (= `_PTH_FLAGS_INIT64` = 2). The flag word and value below
-are read from the header initializers — **measured-from-headers, not yet
-behaviour-verified on AIX**.
+are read from the header initializers. Behaviour on real AIX is verified for
+the mutex, cond and once objects (VM `threads` run, 2026-12-09 — a
+statically initialised mutex locks/unlocks and statically initialised
+cond/once work); the rwlock flag word remains measured-from-headers only.
 
 | Type | Size (B) | Word array (private header) | Flag word | Static initializer |
 |---|---|---|---|---|
-| `pthread_mutex_t` | 64 | `__mt_word[8]` | `[1]` = 2 *(assumed)* | `PTHREAD_MUTEX_INITIALIZER` |
-| `pthread_cond_t` | 48 | `__cv_word[6]` | `[4]` = 2 *(assumed)* | `PTHREAD_COND_INITIALIZER` |
+| `pthread_mutex_t` | 64 | `__mt_word[8]` | `[1]` = 2 | `PTHREAD_MUTEX_INITIALIZER` |
+| `pthread_cond_t` | 48 | `__cv_word[6]` | `[4]` = 2 | `PTHREAD_COND_INITIALIZER` |
 | `pthread_rwlock_t` | 80 | `__rw_word[10]` | `[0]` = 2 *(assumed)* | `PTHREAD_RWLOCK_INITIALIZER` |
 | `pthread_barrier_t` | 40 | `__br_word[5]` | — | none in headers |
-| `pthread_once_t` | 72 | `__on_word[9]` | `[5]` = 2 *(assumed)* | `PTHREAD_ONCE_INIT` |
+| `pthread_once_t` | 72 | `__on_word[9]` | `[5]` = 2 | `PTHREAD_ONCE_INIT` |
 | `pthread_spinlock_t` | 24 | `__sp_word[3]` | — | none in headers |
 
 - `pthread_t` is `unsigned int` (4 bytes); `pthread_attr_t` and the other attr
@@ -209,27 +283,44 @@ loader resolves their `pthread_*` imports from our module, whose
   /tmp/aixkit-lib/libpthreads.a[shr_xpg5_64.o]". (Earlier ruling — "exported
   by `libc.a(shr_64.o)` only, unresolved import is harmless" — was wrong:
   harmless under aixemu's load-time warning, fatal under the real loader.)
-  The re-export is verified locally (module links clean, `-lpthreads` program
-  loads with no unresolved imports); the VM re-run is covered by checklist
-  item 4 below.
+  The re-export is verified locally (module links clean, `-lpthreads`
+  program loads with no unresolved imports) and on the AIX 7.2 VM: the
+  `threads` runtime test under `LIBPATH` resolves it and passes (`OK
+  threads (counter=6 mutex=40000 once=1 cond=1 detach=1 tls=1 reclaim=1)`,
+  2026-12-09).
 - No `__tls_get_addr`/`__tls_get_mod` (no `__thread` support in v1; the
   per-thread state is the td behind r13, not ELF TLS).
 - crt0 hook chain (`docs/abi/crt0-64.md`): `libpthreads.a(init_64.o)` calls
   `__pth_init(a, b, (int)c, __pthread)` via the `__pth_init_routine` hook.
-  Our `__pth_init` records nothing — all state is set up lazily at the first
-  `pthread_create` — and `__pthread` is a zeroed 16-word blob; its
-  size/contents are not established on AIX. Both contracts *(assumed*,
-  VM verification pending: run a `-lpthreads` program on the VM with
-  `LIBPATH` pointing at our libraries).
+  **The firing is verified on the AIX 7.2 VM** (probes kpth-fire.c — three
+  variants including one linked against IBM's real `init_64.o` — and
+  pth-hooks under `LIBPATH`): the loader/crt0 path calls
+  `__pth_init_routine` automatically and unconditionally at startup, before
+  main, even in a plain binary with no pthreads import; observed arguments
+  `(0, 0x110000768, 2)`. Our module's `__pth_init`/`__pthread` resolve and
+  are called on the VM. Our `__pth_init` records nothing — all state is set
+  up lazily at the first `pthread_create` — and `__pthread` is a zeroed
+  16-word blob; both remain sufficient. Not established: the
+  IBM-internal `__pth_init` semantics (nothing in v1 needs them). Note:
+  aixemu does not fire the chain (docs/abi/crt0-64.md), so programs relying
+  on hook side effects behave differently under emulation.
 - Attr objects are ours: `struct { long stacksize; long detachstate; }`
   behind the public `void *` handle. The public attr entry points take
   `pthread_attr_t *` — a slot holding the handle (AIX usage:
   `pthread_attr_init(&attr); pthread_create(&t, &attr, ...)`) — and
   `pthread_create` reads the object through the slot when it is non-NULL
   (stack size + detach state; `EINVAL` for a NULL object in a non-NULL
-  slot). Defaults: stack size `TD_STACK` (256 KiB, *(assumed*, VM
-  checklist), detach state joinable. `pthread_attr_setstacksize` rejects
+  slot). Defaults: stack size `TD_STACK` (256 KiB), detach state joinable.
+  `pthread_attr_setstacksize` rejects
   sizes below `PTHREAD_STACK_MIN` (16384, `sysroot/abi/macros.facts`).
+- Stack size *(verified on the AIX 7.2 VM, probe kstack.c)*: AIX's default
+  pthread attr is **196608 bytes (192 KiB)**; a thread created with a NULL
+  attr reports **198792** via `pthread_getattr_np` — the only live-thread
+  stack accessor (no `pthread_getstacksize_np` exists). Empirically usable:
+  ≥ 200704 and < 202752 bytes, with **no on-demand growth** (overflow is a
+  hard SIGSEGV). Our `TD_STACK` 262144 (256 KiB) is larger than AIX's real
+  default — safe direction (more headroom), not byte-identical; exact
+  parity would be a one-line change to 196608.
 - Cancel state is inert in v1: there is no `pthread_cancel` and no
   cancellation point, so `pthread_setcancelstate` reports the constant
   previous state (`PTHREAD_CANCEL_ENABLE`) and `pthread_testcancel` never
@@ -238,6 +329,47 @@ loader resolves their `pthread_*` imports from our module, whose
   the caller's mask; it returns 0 or the positive error number.
 - `pthread_barrier_wait` returns 0 for every arriver (no
   `PTHREAD_BARRIER_SERIAL_THREAD` designation, v1).
+
+## Loader interface (verified on the AIX 7.2 TL4 SP2 VM, 2026-12-09)
+
+Black-box facts about the system loader surface, recorded to feed the
+`dlopen`/`load` TODO. Source: probe kloader-dl (13/13) and probe
+kloader-block, run on the VM. Runtime-printed `dlerror` texts are recorded
+as observed.
+
+- `dlopen("./libgreet.a(shr_64.o)", RTLD_NOW|RTLD_MEMBER)` returns a
+  **small-integer handle** (h=3, not a pointer); each dlopen call returns a
+  NEW handle for the same member (h2=4). dlopen runs the module's
+  constructors (the dlsym'd function observed `init=42`). `dlerror` is
+  one-shot (the second call returns null) and carries catalog messages —
+  e.g. "0509-022 Cannot load module shr_64.o. / 0509-026 System error..."
+  for a nonexistent member; a missing symbol yields "Function not
+  implemented (kloader_nosuch_symbol)".
+- errno conventions: ENOENT 2 (nonexistent member), EACCES 13 (path is not
+  an archive), EINVAL 22 (bogus handle, double `dlclose`, `dlsym(NULL,
+  ...)`). `dlclose(h)` → 0; a second `dlclose(h)` → r=22, errno=22
+  (refcount).
+- `load(path, flags)`: fails (entry=0, errno=2) for flags 0..0x80; requires
+  `L_LOADMEMBER` = 0x100 (discovered by flag scan). On success it returns
+  the module's **DATA base** address, is idempotent (a second load returns
+  the same entry), and does NOT clear errno on success (a stale 2 observed).
+- `loadbind(0, entry, entry)` → r=0. `unload(entry)` → r=0 (twice; the
+  module still appears in the loadquery list afterwards); `unload` of a
+  bogus address → -1, errno=22 (EINVAL).
+- `loadquery` (`sys/ldr.h`) lists loaded modules with their textorg/dataorg
+  (observed: exe, libiconv.a, libi18n.a, nls/loc/en_US__64, libgreet.a,
+  libcrypt.a, libc.a).
+- `/unix` exports `kload` and `kloadquery` (`libc/unix.imp`) — the
+  kernel-side load services. `load`/`unload` and
+  `dlopen`/`dlsym`/`dlclose`/`loadquery` are libc exports; `loadbind` is a
+  kernel re-export class (SV3264) import.
+- The per-process loader callback block at `*(&errno + 16)` holds a callback
+  table with **≥15 entries** (mapped +0..+112 by probe kloader-block). All
+  mapped entries share one TOC (one module). The +80 entry is confirmed as
+  the terminate-modules entry (the `exit`/`__modfini64` path). Walking past
+  the valid region dereferences garbage and SIGSEGVs — signal containment
+  is not yet implemented. **Which entries `dlopen`/`load` actually use is
+  NOT yet identified** (M2 work).
 
 ## Atomicity: lwarx/stwcx. reservations
 
@@ -264,32 +396,38 @@ Consequence for libc: a spin acquisition must be the `lwarx`/`stwcx.` pair
 `sync` (`a_pre_llsc()`), not a conditional store. This is an interface fact
 about the primitive, not about any IBM implementation.
 
-## VM verification pending
+## VM verification status (AIX 7.2 TL4 SP2, session of 2026-12-09)
 
-Contracts established under aixemu or from the reference headers only.
-Verify with probes on the AIX VM when it is back (`vm/remote.sh`; setup in
-`vm/README.md`):
+Verified on the real VM during the 2026-12-09 session (probes in
+`tests/aixemu/progs/`, run via `vm/remote.sh`):
 
-1. r13 stability across kernel calls on real AIX: run
-   `tests/aixemu/progs/r13.c` on the VM.
-2. `__pth_init`/`__pthread` crt0 hook semantics: run a `-lpthreads` program
-   on the VM with `LIBPATH` pointing at our `libc.a` + `libpthreads.a`;
-   confirm the hook fires and nothing else is needed from it
-   (docs/abi/crt0-64.md; the contracts are *(assumed)*).
-3. Default thread stack size vs AIX's real default (ours: `TD_STACK`,
-   256 KiB); adjust if measured different.
-4. Run `build/runtime/threads` on the VM with `LIBPATH` (HANDOFF TODO 1's
-   "run it on the VM with LIBPATH").
-5. The static-init mutex lock-word-zero assumption: a
-   `PTHREAD_MUTEX_INITIALIZER` mutex is treated as ready-and-unlocked
-   because the initializer sets only the flag word (`[1]` = 2) and leaves
-   the live lock word (ours: the low-addressed half of word[2]) zero;
-   confirm a statically initialised mutex locks and unlocks on real AIX
-   (the flag words are measured-from-headers, not yet
-   behaviour-verified).
-6. Big-endian cond-seq and pipe/poll timing: the cond sequence word (the
-   4-byte low-addressed half of word[5], so the futex end reads the bytes
-   the writer updates on big-endian) and the futex-over-pipes wake path
-   (waiters block reading their per-thread pipe; poll supplies the timed
-   waits) are aixemu/qemu-measured; re-check wakeup correctness and timing
-   behaviour on real AIX.
+1. r13 stability across kernel calls — probe r13.c on the VM (main-thread
+   sentinel `0xbadc0ffee0ddf00d`; worker r13 stable across function and
+   kernel calls; the kernel's unconditional errno write / NULL-errnop
+   SIGSEGV observed).
+2. crt0 hook chain — probes kpth-fire.c and pth-hooks: the loader fires
+   `__pth_init_routine` at startup and our `__pth_init`/`__pthread` resolve
+   and are called (see § libpthreads).
+3. Default pthread stack size — probe kstack.c: AIX default attr 196608
+   (192 KiB), NULL-attr thread 198792 via `pthread_getattr_np`, usable
+   ≥ 200704 / < 202752, no on-demand growth. Our `TD_STACK` 262144 is
+   larger (safe); exact parity is an optional one-line change, not
+   required.
+4. `build/runtime/threads` on the VM with `LIBPATH` pointing at our
+   libraries — passes: `OK threads (counter=6 mutex=40000 once=1 cond=1
+   detach=1 tls=1 reclaim=1)`.
+5. Static-initializer flag words and the lock-word-zero assumption —
+   verified by the VM threads run (a statically initialised mutex locks
+   and unlocks on real AIX).
+6. Big-endian cond-seq and pipe/poll futex timing — verified by the VM
+   threads run (cond wait/signal correct on real AIX).
+
+Still open:
+
+- kloader-block: signal containment past the valid callback-table region,
+  and identification of which entries `dlopen`/`load` use (M2 work; see
+  § Loader interface).
+- Storage class of `__n_pthreads`/`__multi_threaded`: our libpthreads
+  module exports them as `UA` (the real AIX list carries `RW`); the `UA`
+  re-export resolves on the real loader (the VM threads run passed), but
+  the class difference is otherwise not characterised.

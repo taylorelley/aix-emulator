@@ -61,8 +61,10 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] Run `tests/runtime`: all pass on AIX 7.2 (args/exit status, libc, ctors,
       threads, headers, setjmp, math, int128)
 - [ ] Fix whatever fails; update `docs/abi/crt0-64.md` with verified facts
-- [ ] Find out whether IBM's toolchain links `libpthreads.a(init_64.o)`; verify
-      that `__pth_init_routine` actually runs
+- [x] Find out whether IBM's toolchain links `libpthreads.a(init_64.o)`; verify
+      that `__pth_init_routine` actually runs -- verified 2026-12-09 on the
+      VM (probes kpth-fire.c, pth-hooks.c; see the VM verification session
+      phase note below)
 - [ ] Snapshot the clean VM disk (qcow2 backing file) so tests run against a
       disposable overlay
 
@@ -191,9 +193,11 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [x] Threads: open libpthreads.a(shr_xpg5_64.o) on that interface, AIX
       object layouts (flag word 2 in static initializers), futex-style
       wait/wake over per-thread pipes, real libc locks (see the phase
-      note below; VM verification pending)
+      notes below; VM-verified 2026-12-09)
 - [ ] dlopen/load through the system loader callback
-- [ ] Sockets: verify the kernel socket-call contracts on AIX
+- [x] Sockets: verify the kernel socket-call contracts on AIX (done
+      2026-12-09, probes ksocket-*/krecvfrom/ksockopts; contracts in
+      docs/abi/aixlibc.md § Sockets)
 - [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
       calls, regcmp/regex, utmp, getuinfo, ...
 - [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
@@ -231,9 +235,56 @@ mutex, cond, join, detach, TLS errno -- passes and is in
   ends the process with status 3) verified with probes
   (tests/aixemu/progs/kthread-sig.c, kthread-exit.c).
 
-Deferred: VM verification -- r13 across kernel calls on real AIX, the
-crt0 `__pth_init`/`__pthread` hook chain, the default thread stack size
-vs AIX's, and running the `threads` runtime test on the VM with LIBPATH
-(docs/abi/aixlibc.md § VM verification pending). Not provided in v1:
-`pthread_setspecific`/`getspecific` and `__thread`/TLS (no
+Deferred at the time: VM verification -- r13 across kernel calls on real
+AIX, the crt0 `__pth_init`/`__pthread` hook chain, the default thread stack
+size vs AIX's, and running the `threads` runtime test on the VM with
+LIBPATH. **All four were verified in the 2026-12-09 VM session -- see the
+next phase note and docs/abi/aixlibc.md § VM verification status.** Not
+provided in v1: `pthread_setspecific`/`getspecific` and `__thread`/TLS (no
 `__tls_get_addr`), `pthread_kill`, cancellation.
+
+### Phase note: VM verification session (2026-12-09)
+
+The AIX VM was rebuilt from the owner's ISOs and used to run a
+verification battery of probes (`tests/aixemu/progs/`, via `vm/remote.sh`).
+Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
+`docs/abi/aixlibc.md`:
+
+- **Socket kernel-call contracts verified** (ksocket-basic/io/opts,
+  krecvfrom, ksockopts): connext/accept1/ngetsockname behave as the BSD
+  calls (accept1 fills sockaddr+len; ngetsockname/ngetpeername fill full
+  addresses); `_enrecvfrom(fd, buf, len, flags, from, fromlen)` layout
+  correct; connected TCP NEVER fills the sender address (same through
+  public libc `recvfrom` -- genuine AIX semantics), unconnected UDP fills
+  it (raw sets `sin_len`=16, public libc leaves 0); `fromlen` honoured as
+  in-capacity; boolean getsockopt read-backs are the option number, not the
+  stored value (public libc does not transform -- our pass-through is
+  correct); `EADDRINUSE` 67; SO_REUSEADDR/REUSEPORT do NOT permit two live
+  binds to one port. New general fact: successful kernel calls never clear
+  errno.
+- **Threads verified under our libc on the VM** via `LIBPATH`: the
+  `threads` runtime test passes (`OK threads (counter=6 mutex=40000
+  once=1 cond=1 detach=1 tls=1 reclaim=1)`) -- static-init flag words,
+  big-endian cond-seq and pipe/poll futex timing, per-thread errno and td
+  reclaim all confirmed on real AIX, and the `__n_pthreads` re-export
+  resolves under the real loader. r13 confirmed stable across kernel calls
+  (main-thread sentinel `0xbadc0ffee0ddf00d`); the kernel writes a
+  thread's errno through `errnop_addr` unconditionally (NULL -> SIGSEGV on
+  AIX). The crt0 hook chain fires automatically at startup (probe
+  kpth-fire; args observed 0, 0x110000768, 2) and our module's
+  `__pth_init`/`__pthread` are called (probe pth-hooks). Default pthread
+  stack measured (probe kstack): AIX default attr 196608 (192 KiB),
+  NULL-attr thread 198792 via `pthread_getattr_np`; our `TD_STACK` 262144
+  is larger (safe direction).
+- **Loader black box mapped** (probe kloader-dl, 13/13): dlopen returns a
+  small-integer handle and runs module constructors; dlerror is one-shot
+  with catalog messages; errno ENOENT 2 / EACCES 13 / EINVAL 22; `load`
+  requires `L_LOADMEMBER` 0x100 and returns the module DATA base;
+  `loadbind`/`unload` r=0; `loadquery` lists modules with textorg/dataorg;
+  `/unix` exports kload/kloadquery. The loader callback block table has
+  ≥15 mapped entries (+0..+112, +80 = terminate-modules confirmed, all
+  sharing one TOC); walking past the valid region segfaults.
+- **What remains:** kloader-block signal containment and callback-entry
+  identification (M2); the dispatcher/aixemu-handler socket fixes and the
+  runtime `net` test (in flight); the RW-vs-UA storage-class question on
+  `__n_pthreads` in real libpthreads.

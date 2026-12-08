@@ -87,10 +87,12 @@ The goal is for threaded programs to run on aixlibc, starting with the
 runtime `net` test. IBM's libpthreads depends on undocumented libc hooks, so
 we ship our own.
 
-Status: shipped and passing under aixemu (branch `libpthreads`); VM
-verification is what remains (the unchecked boxes below and
-docs/abi/aixlibc.md § VM verification pending). The runtime `net` test
-still waits on TODO 2 (sockets).
+Status: shipped and passing under aixemu (branch `libpthreads`), and VM
+verification completed 2026-12-09 (docs/abi/aixlibc.md § VM verification
+status): the crt0 hook chain fires on real AIX and our module's
+`__pth_init`/`__pthread` resolve and are called, and the `threads` runtime
+test passes on the VM under `LIBPATH`. The runtime `net` test still waits
+on TODO 2 (sockets).
 
 - [x] **Thread start.** Implement `pthread_create` in libc as a private
       export over `thread_create(0,0)` and `thread_setstate`.
@@ -133,13 +135,16 @@ still waits on TODO 2 (sockets).
       re-export of libc's private `__aixlibc_pthread_*` symbols, the same way
       `libc/iconv/shr4_64.c` builds libiconv. Take the export list from
       `private/sysroot/usr/lib/libpthreads.a` and commit names only.
-- [ ] **crt0 hooks.** crt0 reads `__n_pthreads` and calls `__pth_init` /
+- [x] **crt0 hooks.** crt0 reads `__n_pthreads` and calls `__pth_init` /
       `__pthread` when a program links pthreads. Facts are in
       `docs/abi/crt0-64.md`. The module side is shipped (our
       `libpthreads.a(shr_xpg5_64.o)` provides `__pth_init`/`__pthread`;
       `tests/aixemu/progs/pth-hooks.c` checks the import chain under
-      aixemu), but the contracts are *(assumed)* until the hook is seen to
-      fire on the VM -- left unchecked for that reason.
+      aixemu). Verified on the VM 2026-12-09: probe `kpth-fire.c` shows the
+      loader/crt0 fires `__pth_init_routine` automatically and
+      unconditionally before main (args observed 0, 0x110000768, 2), and
+      `pth-hooks.c` under `LIBPATH` shows our `__pth_init`/`__pthread`
+      resolve and are called. Contracts in `docs/abi/aixlibc.md`.
 - [x] **aixemu support.** Check that thread-directed signals
       (`thread_kill`) and exit while other threads are running behave
       correctly. Kernel threads are already implemented in `aixemu/ext.c`.
@@ -148,14 +153,22 @@ still waits on TODO 2 (sockets).
 - [x] **Tests.** Add a threaded runtime test (mutex, cond, join and TLS
       errno) to `tests/libc/run.sh`: done -- the `threads` runtime test is
       in the suite (13 PASS).
-- [ ] Run the threaded runtime test on the VM with `LIBPATH` (VM
-      checklist, docs/abi/aixlibc.md § VM verification pending).
+- [x] Run the threaded runtime test on the VM with `LIBPATH` -- done
+      2026-12-09: `OK threads (counter=6 mutex=40000 once=1 cond=1
+      detach=1 tls=1 reclaim=1)` under our libc via `LIBPATH` (also
+      verifies the static-init flag words, big-endian cond-seq, per-thread
+      errno and td reclaim on real AIX; docs/abi/aixlibc.md § VM
+      verification status).
 
 ### 2. Sockets
 
-- [ ] Verify the kernel socket calls on the VM with probes: `connext`,
-      `accept1`, `ngetsockname`, `_esendto`, `_enrecvfrom` and the others.
-      They are currently marked *(assumed)* in `docs/abi/aixlibc.md`.
+- [x] Verify the kernel socket calls on the VM with probes -- done
+      2026-12-09 (probes ksocket-basic/io/opts, krecvfrom, ksockopts);
+      the verified contracts are in `docs/abi/aixlibc.md` § Sockets.
+      Notable findings: connected TCP never fills the sender address (same
+      through public libc `recvfrom` -- genuine AIX semantics), boolean
+      getsockopt read-backs are the option number (not the stored value),
+      and AIX `EADDRINUSE` is 67.
 - [ ] Fix the dispatcher in `libc/src/aix/syscall.c` and aixemu's handlers to
       match what the probes show.
 - [ ] Get the runtime `net` test passing under aixemu and on the VM.
@@ -167,6 +180,16 @@ still waits on TODO 2 (sockets).
       loader callback block at `*(&errno + 16)`, whose terminate entry at +80
       is already used by `exit`. Record the contract in
       `docs/abi/aixlibc.md`.
+      Progress 2026-12-09: the dlopen/load black box is mapped (probe
+      kloader-dl, 13/13 -- contracts recorded in `docs/abi/aixlibc.md` §
+      Loader interface: small-integer handles, constructors run on dlopen,
+      `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
+      conventions ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on
+      success). The callback block table has ≥15 mapped entries (+0..+112,
+      +80 = terminate-modules confirmed, all sharing one TOC), but walking
+      past the valid region segfaults (containment pending) and the
+      individual entries are not yet identified. Left unchecked until entry
+      identification is done (M2).
 - [ ] Replace the `dlopen` stubs in `compat.c`. Implement the matching
       callback in aixemu (`aixemu/xcoff.c` already loads modules).
 

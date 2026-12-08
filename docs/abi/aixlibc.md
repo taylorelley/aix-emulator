@@ -128,6 +128,20 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   gpr3 = argument, gpr13 = thread pointer, iar = entry; `errnop_addr` at
   +576 points at a word holding the address of the thread's errno cell, and
   the kernel stores the thread's errno there.
+- `thread_kill(tid, sig)` delivers `sig` to the one kernel thread `tid`.
+  Verified under aixemu (tests/aixemu/progs/kthread-sig.c): a SIGUSR1
+  thread_killed to a thread that has it blocked stays pending and runs that
+  thread's handler when it unblocks, and the handler's `_thread_self()` is
+  the target's id -- the delivery is thread-directed, not process-directed.
+  `thread_kill` is not among AIX libc's re-exported symbols (probes import
+  it from `/unix` directly); aixemu implements it with `tgkill` to the
+  thread's Linux tid.
+- `exit()` while other kernel threads run terminates the whole process with
+  the exit status. Verified under aixemu (tests/aixemu/progs/kthread-exit.c:
+  four threads spinning on a flag, `exit(3)` -> status 3, no hang): the
+  kernel's `_exit` is Linux `exit_group`, which ends every thread; a
+  per-thread exit would leave the threads alive and the process hanging
+  (the probe was checked against that mutant).
 
 ## Pthread object layouts
 
@@ -141,11 +155,11 @@ behaviour-verified on AIX**.
 
 | Type | Size (B) | Word array (private header) | Flag word | Static initializer |
 |---|---|---|---|---|
-| `pthread_mutex_t` | 64 | `__mt_word[8]` | `[1]` = 2 | `PTHREAD_MUTEX_INITIALIZER` |
-| `pthread_cond_t` | 48 | `__cv_word[6]` | `[4]` = 2 | `PTHREAD_COND_INITIALIZER` |
-| `pthread_rwlock_t` | 80 | `__rw_word[10]` | `[0]` = 2 | `PTHREAD_RWLOCK_INITIALIZER` |
+| `pthread_mutex_t` | 64 | `__mt_word[8]` | `[1]` = 2 *(assumed)* | `PTHREAD_MUTEX_INITIALIZER` |
+| `pthread_cond_t` | 48 | `__cv_word[6]` | `[4]` = 2 *(assumed)* | `PTHREAD_COND_INITIALIZER` |
+| `pthread_rwlock_t` | 80 | `__rw_word[10]` | `[0]` = 2 *(assumed)* | `PTHREAD_RWLOCK_INITIALIZER` |
 | `pthread_barrier_t` | 40 | `__br_word[5]` | — | none in headers |
-| `pthread_once_t` | 72 | `__on_word[9]` | `[5]` = 2 | `PTHREAD_ONCE_INIT` |
+| `pthread_once_t` | 72 | `__on_word[9]` | `[5]` = 2 *(assumed)* | `PTHREAD_ONCE_INIT` |
 | `pthread_spinlock_t` | 24 | `__sp_word[3]` | — | none in headers |
 
 - `pthread_t` is `unsigned int` (4 bytes); `pthread_attr_t` and the other attr
@@ -241,3 +255,33 @@ Consequence for libc: a spin acquisition must be the `lwarx`/`stwcx.` pair
 (`a_cas(l, 0, 1)`), never a bare `stwcx.`; a release is a plain store after a
 `sync` (`a_pre_llsc()`), not a conditional store. This is an interface fact
 about the primitive, not about any IBM implementation.
+
+## VM verification pending
+
+Contracts established under aixemu or from the reference headers only.
+Verify with probes on the AIX VM when it is back (`vm/remote.sh`; setup in
+`vm/README.md`):
+
+1. r13 stability across kernel calls on real AIX: run
+   `tests/aixemu/progs/r13.c` on the VM.
+2. `__pth_init`/`__pthread` crt0 hook semantics: run a `-lpthreads` program
+   on the VM with `LIBPATH` pointing at our `libc.a` + `libpthreads.a`;
+   confirm the hook fires and nothing else is needed from it
+   (docs/abi/crt0-64.md; the contracts are *(assumed)*).
+3. Default thread stack size vs AIX's real default (ours: `TD_STACK`,
+   256 KiB); adjust if measured different.
+4. Run `build/runtime/threads` on the VM with `LIBPATH` (HANDOFF TODO 1's
+   "run it on the VM with LIBPATH").
+5. The static-init mutex lock-word-zero assumption: a
+   `PTHREAD_MUTEX_INITIALIZER` mutex is treated as ready-and-unlocked
+   because the initializer sets only the flag word (`[1]` = 2) and leaves
+   the live lock word (ours: the low-addressed half of word[2]) zero;
+   confirm a statically initialised mutex locks and unlocks on real AIX
+   (the flag words are measured-from-headers, not yet
+   behaviour-verified).
+6. Big-endian cond-seq and pipe/poll timing: the cond sequence word (the
+   4-byte low-addressed half of word[5], so the futex end reads the bytes
+   the writer updates on big-endian) and the futex-over-pipes wake path
+   (waiters block reading their per-thread pipe; poll supplies the timed
+   waits) are aixemu/qemu-measured; re-check wakeup correctness and timing
+   behaviour on real AIX.

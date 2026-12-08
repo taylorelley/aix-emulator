@@ -48,13 +48,14 @@ aixemu/build.sh
 libc/build.sh                    # -> build/libc/{libc.a,libiconv.a}, build/libc/missing
 ```
 
-Regression suites. All of these passed at commit `3648442`:
+Regression suites. All of these pass at the head of the `libpthreads`
+branch (run them under `umask 002` -- the `ls -l` check depends on it):
 
 | Command | Expected |
 |---|---|
 | `tools/check.sh` | all ok (ABI facts, runtime builds) |
 | `tests/aixemu/run.sh` | 7 PASS (IBM libc from `private/`) |
-| `tests/libc/run.sh` | 12 PASS (open libc, no IBM files) |
+| `tests/libc/run.sh` | 13 PASS (open libc; the 7 IBM-binary checks need `private/`) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is
 not in either repo. Reinstall it with `vm/README.md` and the ISOs, or copy
@@ -72,8 +73,11 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
   3,148 exports of IBM's `libc.a(shr_64.o)`, and `build/libc/missing` lists
   the rest. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
-- **Limits:** libc is single-threaded internally, and there is no 32-bit
-  libc yet.
+- **Limits:** libc is multi-threaded for the implemented pthread API (TODO
+  1 below), but there is no `__thread`/TLS yet -- no
+  `pthread_setspecific`/`pthread_getspecific` (the runtime `cxx` test's
+  `std::thread` needs them) -- and no 32-bit libc. The runtime `net` test
+  remains blocked on the sockets TODO (`accept1` etc.).
 
 ## TODO, in priority order
 
@@ -83,7 +87,12 @@ The goal is for threaded programs to run on aixlibc, starting with the
 runtime `net` test. IBM's libpthreads depends on undocumented libc hooks, so
 we ship our own.
 
-- [ ] **Thread start.** Implement `pthread_create` in libc as a private
+Status: shipped and passing under aixemu (branch `libpthreads`); VM
+verification is what remains (the unchecked boxes below and
+docs/abi/aixlibc.md § VM verification pending). The runtime `net` test
+still waits on TODO 2 (sockets).
+
+- [x] **Thread start.** Implement `pthread_create` in libc as a private
       export over `thread_create(0,0)` and `thread_setstate`.
       - The `tstate` layout is in `docs/abi/aixlibc.md` under *Kernel
         threads*: gpr1 = stack, gpr2 = TOC, gpr3 = argument, gpr13 = thread
@@ -91,11 +100,11 @@ we ship our own.
         errno.
       - The thread exits through `thread_terminate()`.
       - Probes that already work are `tests/aixemu/progs/kthread*.c`.
-- [ ] **Thread pointer.** Change `__get_tp` in `libc/arch/aix/pthread_arch.h`
+- [x] **Thread pointer.** Change `__get_tp` in `libc/arch/aix/pthread_arch.h`
       to read r13 instead of returning `__aix_thread0`. Set r13 for the main
       thread at startup (`libc/src/aix/start.c`). Make `_Errno` and
       `__errno_location` return the per-thread errno.
-- [ ] **Wait and wake.** Implement `SYS_futex` (wait/wake only) in
+- [x] **Wait and wake.** Implement `SYS_futex` (wait/wake only) in
       `libc/src/aix/syscall.c`.
       - Use a per-thread pipe with a waiter table keyed by address. Do not
         use `thread_tsleep`/`thread_twakeup`: their contract is not
@@ -104,7 +113,7 @@ we ship our own.
         and `__clone` stubs in `libc/src/aix/thread.c` with musl's real
         implementations. Set `libc.need_locks` when the first thread is
         created.
-- [ ] **AIX object layouts.** Programs use AIX's `<pthread.h>` static
+- [x] **AIX object layouts.** Programs use AIX's `<pthread.h>` static
       initializers, whose sizes and flag words are below. Map the AIX
       objects onto musl's internals with a lazy-initialised shadow, or use
       the words directly. Measure each layout with `tools/abicheck.py` (spec
@@ -120,18 +129,27 @@ we ship our own.
       | spinlock | 24 | |
 
       `pthread_t` is an unsigned int; `pthread_attr_t` is a `void*`.
-- [ ] **The library module.** Build `libpthreads.a(shr_xpg5_64.o)` as a thin
+- [x] **The library module.** Build `libpthreads.a(shr_xpg5_64.o)` as a thin
       re-export of libc's private `__aixlibc_pthread_*` symbols, the same way
       `libc/iconv/shr4_64.c` builds libiconv. Take the export list from
       `private/sysroot/usr/lib/libpthreads.a` and commit names only.
 - [ ] **crt0 hooks.** crt0 reads `__n_pthreads` and calls `__pth_init` /
       `__pthread` when a program links pthreads. Facts are in
-      `docs/abi/crt0-64.md`; verify the details on the VM.
-- [ ] **aixemu support.** Check that thread-directed signals
+      `docs/abi/crt0-64.md`. The module side is shipped (our
+      `libpthreads.a(shr_xpg5_64.o)` provides `__pth_init`/`__pthread`;
+      `tests/aixemu/progs/pth-hooks.c` checks the import chain under
+      aixemu), but the contracts are *(assumed)* until the hook is seen to
+      fire on the VM -- left unchecked for that reason.
+- [x] **aixemu support.** Check that thread-directed signals
       (`thread_kill`) and exit while other threads are running behave
       correctly. Kernel threads are already implemented in `aixemu/ext.c`.
-- [ ] **Tests.** Add a threaded runtime test (mutex, cond, join and TLS
-      errno) to `tests/libc/run.sh`, and run it on the VM with `LIBPATH`.
+      Done: both behave correctly under aixemu, verified by
+      `tests/aixemu/progs/kthread-sig.c` and `kthread-exit.c`.
+- [x] **Tests.** Add a threaded runtime test (mutex, cond, join and TLS
+      errno) to `tests/libc/run.sh`: done -- the `threads` runtime test is
+      in the suite (13 PASS).
+- [ ] Run the threaded runtime test on the VM with `LIBPATH` (VM
+      checklist, docs/abi/aixlibc.md § VM verification pending).
 
 ### 2. Sockets
 

@@ -5,7 +5,7 @@ programs on Linux, derived clean-room from public documentation, permissively
 licensed open-source projects, and measured interface facts from licensed AIX
 media (see `PROVENANCE.md`).
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-09.
 
 ## Status
 
@@ -188,9 +188,10 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [x] Kernel thread interface established on AIX (thread_create,
       thread_setstate, errnop, r13); aixemu implements it on Linux clone,
       with reentrant kernel-call stubs and per-thread errno
-- [ ] Threads: open libpthreads.a(shr_xpg5_64.o) on that interface, AIX
+- [x] Threads: open libpthreads.a(shr_xpg5_64.o) on that interface, AIX
       object layouts (flag word 2 in static initializers), futex-style
-      wait/wake over per-thread pipes, real libc locks
+      wait/wake over per-thread pipes, real libc locks (see the phase
+      note below; VM verification pending)
 - [ ] dlopen/load through the system loader callback
 - [ ] Sockets: verify the kernel socket-call contracts on AIX
 - [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
@@ -198,3 +199,41 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
       IBM ls, ksh93, make work on real AIX 7.2 with it
 - [ ] 32-bit libc (shr.o)
+
+### Phase note: open libpthreads (2026-12-09, branch `libpthreads`)
+
+What shipped (all verified under aixemu; the runtime `threads` test --
+mutex, cond, join, detach, TLS errno -- passes and is in
+`tests/libc/run.sh`, 13 PASS):
+
+- Kernel-thread pthreads: `pthread_create/join/detach/exit/self/equal`
+  over `thread_create(0,0)` + `thread_setstate` with the measured tstate
+  layout (docs/abi/aixlibc.md § Kernel threads); public `pthread_t` is the
+  kernel thread id.
+- r13 as the thread pointer (the td behind it), set for every thread at
+  create and for the main thread at startup; `_Errno`/`__errno_location`
+  return the per-thread errno cell the kernel writes through
+  `errnop_addr`.
+- `SYS_futex` (wait/wake) over per-thread pipes with a waiter table keyed
+  by address; real LL/SC libc locks taken from the first thread create
+  (`libc.need_locks`); `__synccall`/`__clone` hooks completed.
+- pthread mutex/once/spinlock/cond/rwlock/barrier directly on the AIX
+  object words: static-initializer flag word 2, live state in the other
+  words, 4-byte lock/seq words so the futex end agrees on either
+  endianness (big-endian measured).
+- `libpthreads.a(shr_xpg5_64.o)` as a thin re-export module of libc's
+  private `__aixlibc_pthread_*` symbols (the libiconv pattern), plus the
+  crt0 hook symbols `__pth_init`/`__pthread` -- their contracts
+  *(assumed)* until seen to fire on the VM.
+- aixemu: thread-directed signals (`thread_kill` via tgkill to the
+  thread's Linux tid) and exit while other threads run (the kernel's
+  `_exit` is Linux `exit_group`, so `exit(3)` with four threads spinning
+  ends the process with status 3) verified with probes
+  (tests/aixemu/progs/kthread-sig.c, kthread-exit.c).
+
+Deferred: VM verification -- r13 across kernel calls on real AIX, the
+crt0 `__pth_init`/`__pthread` hook chain, the default thread stack size
+vs AIX's, and running the `threads` runtime test on the VM with LIBPATH
+(docs/abi/aixlibc.md § VM verification pending). Not provided in v1:
+`pthread_setspecific`/`getspecific` and `__thread`/TLS (no
+`__tls_get_addr`), `pthread_kill`, cancellation.

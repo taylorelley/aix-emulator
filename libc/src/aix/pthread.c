@@ -98,7 +98,12 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 	*(int ***)(ts + 576) = &td->errno_loc;   /* kernel stores errno at **this */
 	int r = __k_thread_setstate(ktid, (void *)ts, 0);
 	if (r) {
-		__k_munmap(stk, stack);
+		/* Do not munmap here. The td goes through __aix_td_free -> put onto
+		 * the freelist with the stack still attached, and __aix_td_alloc
+		 * releases it on reuse -- the same deferred-munmap design join and
+		 * detach use. (setstate failed, so no thread ever started on this
+		 * stack; there is no unwind to race.) Munmapping here while leaving
+		 * td->stack set would make put/reuse munmap it a second time. */
 		__aix_td_free(td);
 		return EINVAL;
 	}

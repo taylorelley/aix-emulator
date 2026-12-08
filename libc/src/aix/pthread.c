@@ -80,7 +80,10 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 	struct aix_ctl *c = &td->ctl;
 	c->run = run; c->arg = arg; c->td = td;
 	c->desc = (void **)run;
-	unsigned char ts[904 / 8] = {0};
+	unsigned char ts[904] = {0};
+	/* The tstate is 904 B (docs/abi/aixlibc.md § Kernel threads): iar at
+	 * 264, errnop_addr at 576, and thread_setstate reads all 904. */
+	typedef char ts_size_check[(sizeof ts == 904) ? 1 : -1];
 	unsigned long *gpr = (unsigned long *)ts;
 	gpr[1] = ((unsigned long)stk + stack - 256) & ~15UL;
 	void **tdesc = (void **)tramp;
@@ -110,7 +113,7 @@ int __aixlibc_pthread_join(unsigned int t, void **rval)
 	while (!td->state) ;
 	if (rval) *rval = td->rval;
 	__k_munmap(td->stack, td->stacklen);
-	__aix_td_free(td);
+	__aix_td_put(td);   /* registered: unlink before freeing */
 	return 0;
 }
 
@@ -174,7 +177,10 @@ struct aix_td *__aix_td_alloc(void)
 
 void __aix_td_free(struct aix_td *td)
 {
-	free(td);   /* never registered: no table removal needed */
+	/* create() error paths only: the td was never registered, so there is
+	 * nothing to unlink. A registered td (joined or detached) must go
+	 * through __aix_td_put, or the table keeps a dangling node. */
+	free(td);
 }
 
 void __aix_td_put(struct aix_td *td)

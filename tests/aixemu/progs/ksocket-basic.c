@@ -133,6 +133,9 @@ int main(void)
 	   r, e, len, out.sin_family, ntohs(out.sin_port), out.sin_addr.s_addr);
 	if (r != 0)
 		goto done;
+	sa = out; /* bind (:118) does not modify sa, which still holds the
+		   * port-0 request; connect to the assigned address instead
+		   * (same pattern as the io/opts probes' srv_addr = out). */
 	{
 		unsigned short srv_port = out.sin_port;
 

@@ -1,3 +1,9 @@
 __aixlibc_iconv_open
 __aixlibc_iconv
 __aixlibc_iconv_close
+__aixlibc_pthread_create
+__aixlibc_pthread_join
+__aixlibc_pthread_detach
+__aixlibc_pthread_self
+__aixlibc_pthread_equal
+__aixlibc_pthread_exit

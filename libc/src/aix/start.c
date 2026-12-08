@@ -6,6 +6,7 @@
 #include "kernel.h"
 #include "libc.h"
 #include "pthread_impl.h"
+#include "aix_td.h"
 
 /* ---- data crt0 writes or reads ---- */
 int __crt0v;                       /* crt0 interface version (0x06010000) */
@@ -14,18 +15,19 @@ void *__malloc_user_defined_name;  /* crt0 stores its malloc hook name here */
 int __multi_threaded;
 
 /* ---- the main thread's descriptor (pthread_arch.h: __get_tp) ---- */
-struct pthread __aix_thread0_s __asm__("__aix_thread0");
+struct aix_td __aix_thread0_s __asm__("__aix_thread0");
 
 /* errno: the kernel keeps the main thread's errno in the /unix data symbol
- * `errno`, which libc re-exports; _Errno() is how AIX programs reach it. */
+ * `errno`, which libc re-exports; _Errno() is how AIX programs reach it.
+ * Worker threads get their own cell (pthread.c); r13 picks the thread. */
 int *_Errno(void)
 {
-	return &__k_errno;
+	return __aix_current_td()->errno_loc;
 }
 
 int *__errno_location(void)
 {
-	return &__k_errno;
+	return _Errno();
 }
 weak_alias(__errno_location, ___errno_location);
 
@@ -44,7 +46,7 @@ void __aix_setjmp_init(void);
 
 static void start(void)
 {
-	struct pthread *td = &__aix_thread0_s;
+	struct pthread *td = &__aix_thread0_s.td;
 	started = 1;
 	td->self = td;
 	td->prev = td->next = td;
@@ -52,6 +54,12 @@ static void start(void)
 	td->tid = __k__getpid();
 	td->locale = &libc.global_locale;
 	td->robust_list.head = &td->robust_list.head;
+	__aix_thread0_s.td_magic = AIX_TD_MAGIC;   /* __aix_current_td guard */
+	__aix_thread0_s.errno_loc = &__k_errno;   /* main thread: the /unix errno */
+	__aix_thread0_s.ktid = td->tid;
+	__aix_td_register(&__aix_thread0_s);
+	/* r13 is the thread pointer from here on (docs/abi/aixlibc.md). */
+	__asm__ volatile ("mr 13, %0" :: "r" (&__aix_thread0_s));
 	libc.page_size = 4096;
 	libc.auxv = (size_t[2]){0, 0};
 

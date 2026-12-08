@@ -119,6 +119,14 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   caller's id (the kernel export is `_thread_self`, not `thread_self`).
 - `thread_tsleep`/`thread_twakeup` returned immediately in every probe; their
   contract is not established, so aixlibc does not use them.
+- r13 is the AIX 64-bit thread pointer: reserved register, preserved across
+  function calls, not restored across system calls (AIX 7.2 register-
+  convention docs). Verified stable across calls and kernel calls under
+  aixemu with tests/aixemu/progs/r13.c; *(VM verification pending)*.
+- The thread-start contract aixlibc uses: tstate gpr1 = stack, gpr2 = TOC,
+  gpr3 = argument, gpr13 = thread pointer, iar = entry; `errnop_addr` at
+  +576 points at a word holding the address of the thread's errno cell, and
+  the kernel stores the thread's errno there.
 
 ## Pthread object layouts
 

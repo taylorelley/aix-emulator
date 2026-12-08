@@ -183,9 +183,12 @@ still waits on TODO 2 (sockets).
 
 ### 5. aixemu gaps
 
-- [ ] C++ static constructors: the runtime `ctors` test fails under aixemu
-      with any libc. The likely cause is module init/term ordering in the
-      exec initialisation routine.
+- [x] C++ static constructors: fixed 2026-12-09 (branch `aixemu-ctors`). The
+      r19 exec-init routine now runs the program's `__rtinit` init entry before
+      main, and the loader's +80 terminate callback runs the fini entry at
+      exit (*(assumed)* pending VM verification); facts in docs/abi/aixemu.md.
+      The `ctors` runtime test passes under aixemu with both IBM's libc and
+      aixlibc and is a regression gate in tests/libc/run.sh (14 PASS).
 - [ ] Optional: increase the coverage of the IBM command set under aixemu
       (run more binaries from `private/` and fix what breaks).
 

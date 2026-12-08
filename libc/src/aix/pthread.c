@@ -21,6 +21,15 @@ K(void, thread_terminate, (void));
 hidden void __aix_thread_exit_path(struct aix_td *td);
 static void td_reclaim_detached(struct aix_td *td);
 
+/* The attr object (docs/abi/aixlibc.md § libpthreads.a(shr_xpg5_64.o)): ours,
+ * behind the public pthread_attr_t handle (void *). The public attr entry
+ * points take pthread_attr_t * -- a slot holding the handle (AIX 7.2 usage:
+ * pthread_attr_init(&attr); pthread_create(&t, &attr, ...)). */
+struct aix_pthread_attr {
+	long stacksize;
+	long detachstate;   /* 0 PTHREAD_CREATE_JOINABLE, 1 PTHREAD_CREATE_DETACHED */
+};
+
 /* Entry of every worker thread. Kernel-set registers: r1 stack (ours),
  * r2 = libc TOC (set from tramp's own descriptor), r3 = ctl, r13 = td.
  * Must not return. */
@@ -63,9 +72,14 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 {
 	if (!run) return EINVAL;
 	size_t stack = TD_STACK;
-	int detach = 0;
+	int detach = 0;   /* join_state: 0 joinable, 2 detached */
 	if (attr) {
-		/* Task 4 implements attr reading (stacksize, detachstate). */
+		/* attr is the public slot (const pthread_attr_t *, pthread_attr_t
+		 * = void *): one dereference to our object. */
+		struct aix_pthread_attr *a = *(struct aix_pthread_attr *const *)attr;
+		if (!a) return EINVAL;
+		if (a->stacksize > 0) stack = (size_t)a->stacksize;
+		if (a->detachstate == 1) detach = 2;   /* PTHREAD_CREATE_DETACHED */
 	}
 	__aix_lock_threads();
 	struct aix_td *td = __aix_td_alloc();
@@ -144,6 +158,92 @@ void __aixlibc_pthread_exit(void *rval)
 	struct aix_td *td = __aix_current_td();
 	td->rval = rval;
 	__aix_thread_exit_path(td);
+}
+
+/* ---- pthread_attr_t: our object behind the public void * handle ----
+ *
+ * Public ABI (docs/abi/aixlibc.md § Pthread object layouts): pthread_attr_t
+ * is void *, and every attr entry point takes pthread_attr_t * -- a slot
+ * holding the handle. PTHREAD_STACK_MIN is 16384
+ * (sysroot/abi/macros.facts); the default stack size is TD_STACK (assumed;
+ * VM checklist). */
+int __aixlibc_pthread_attr_init(void *attr)
+{
+	struct aix_pthread_attr **slot = attr;
+	if (!slot) return EINVAL;
+	struct aix_pthread_attr *a = calloc(1, sizeof *a);
+	if (!a) return ENOMEM;
+	a->stacksize = TD_STACK;
+	*slot = a;
+	return 0;
+}
+
+int __aixlibc_pthread_attr_destroy(void *attr)
+{
+	struct aix_pthread_attr **slot = attr;
+	if (!slot || !*slot) return EINVAL;
+	free(*slot);
+	*slot = 0;
+	return 0;
+}
+
+int __aixlibc_pthread_attr_setstacksize(void *attr, size_t size)
+{
+	struct aix_pthread_attr **slot = attr;
+	if (!slot || !*slot) return EINVAL;
+	if (size < 16384) return EINVAL;   /* PTHREAD_STACK_MIN (macros.facts) */
+	(*slot)->stacksize = (long)size;
+	return 0;
+}
+
+int __aixlibc_pthread_attr_getstacksize(const void *attr, size_t *size)
+{
+	struct aix_pthread_attr *const *slot = attr;
+	if (!slot || !*slot || !size) return EINVAL;
+	*size = (size_t)(*slot)->stacksize;
+	return 0;
+}
+
+int __aixlibc_pthread_attr_setdetachstate(void *attr, int state)
+{
+	struct aix_pthread_attr **slot = attr;
+	if (!slot || !*slot) return EINVAL;
+	if (state != 0 && state != 1) return EINVAL;   /* JOINABLE / DETACHED */
+	(*slot)->detachstate = state;
+	return 0;
+}
+
+int __aixlibc_pthread_attr_getdetachstate(const void *attr, int *state)
+{
+	struct aix_pthread_attr *const *slot = attr;
+	if (!slot || !*slot || !state) return EINVAL;
+	*state = (int)(*slot)->detachstate;
+	return 0;
+}
+
+/* ---- cancel state and signal mask (v1 minimal) ----
+ *
+ * v1 has no cancellation: there is no pthread_cancel and no cancellation
+ * point, so the cancel state is inert -- setcancelstate reports the constant
+ * previous state (PTHREAD_CANCEL_ENABLE) and testcancel never fires.
+ * pthread_sigmask forwards to the kernel's sigprocmask: every pthread is a
+ * kernel thread with its own mask, so the kernel call acts on the caller's
+ * mask (the tstate sigmask field is the kernel's own copy of it). Returns 0
+ * or the positive error number, as AIX's pthread functions do. */
+int __aixlibc_pthread_setcancelstate(int state, int *oldstate)
+{
+	(void)state;
+	if (oldstate) *oldstate = 0;   /* PTHREAD_CANCEL_ENABLE: nothing cancels */
+	return 0;
+}
+
+void __aixlibc_pthread_testcancel(void)
+{
+}
+
+int __aixlibc_pthread_sigmask(int how, const void *set, void *old)
+{
+	return __k_sigprocmask(how, set, old) ? *__aix_current_td()->errno_loc : 0;
 }
 
 /* ---- the td table: one chain of every live descriptor ---- */

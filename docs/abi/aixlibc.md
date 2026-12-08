@@ -1,11 +1,12 @@
 # aixlibc — interface facts for an open-source AIX libc
 
-`libc/` builds `libc.a(shr_64.o)` (and `libiconv.a(shr4_64.o)`) for 64-bit
-AIX from musl 1.2.6 (MIT) and original code. These are the facts it depends
-on beyond the header layouts in `sysroot/abi/`. Sources: the private reference
-(AIX 7.2 TL4 SP2 libraries and headers, measured or read for
-interoperability) and behaviour observed on the AIX VM. No IBM code is
-reproduced. Measured layouts are in `libc/abi/aixlibc.facts`.
+`libc/` builds `libc.a(shr_64.o)`, `libiconv.a(shr4_64.o)` and
+`libpthreads.a(shr_xpg5_64.o)` for 64-bit AIX from musl 1.2.6 (MIT) and
+original code. These are the facts it depends on beyond the header layouts
+in `sysroot/abi/`. Sources: the private reference (AIX 7.2 TL4 SP2 libraries
+and headers, measured or read for interoperability) and behaviour observed
+on the AIX VM. No IBM code is reproduced. Measured layouts are in
+`libc/abi/aixlibc.facts`.
 
 ## Linkage with the kernel
 
@@ -155,6 +156,66 @@ behaviour-verified on AIX**.
 - The private headers name the word arrays (`__mt_word`, …); the open overlay
   (`sysroot/include-aix/bits/alltypes.h.in`) declares the same sizes as
   `struct { long __opaque[N]; }`. Sizes agree; only the member names differ.
+
+## libpthreads.a(shr_xpg5_64.o) (ours)
+
+`libc/pthread/shr_xpg5_64.c` builds our `libpthreads.a(shr_xpg5_64.o)` as a
+thin re-export of libc's private `__aixlibc_pthread_*` symbols (the
+libiconv pattern: one forwarding wrapper per function, imports bound from
+`libc.a(shr_64.o)` via `-bI`). Public types are declared by hand in the
+module (inside the libc build `pthread_t` is sed'd to a pointer):
+`pthread_t` is `unsigned int` (the kernel thread id), `pthread_attr_t` and
+the other attr types are `void *`, `sigset_t` is 4 words. Programs linked
+`-lpthreads` run under aixemu against `build/libc/libpthreads.a`; the
+loader resolves their `pthread_*` imports from our module, whose
+`__aixlibc_pthread_*` imports bind to `build/libc/libc.a(shr_64.o)`.
+
+- Implemented export set (v1; `libc/pthread/implemented.exports`, a subset
+  of `sysroot/libs/libpthreads.a/shr_xpg5_64.o.exports`):
+  `pthread_create/join/detach/self/equal/exit`,
+  `pthread_setcancelstate`, `pthread_testcancel`, `pthread_sigmask`,
+  `pthread_mutex_init/lock/unlock/trylock/destroy`, `pthread_once`,
+  `pthread_cond_init/destroy/signal/broadcast/wait/timedwait`,
+  `pthread_rwlock_init/destroy/rdlock/wrlock/tryrdlock/trywrlock/unlock`,
+  `pthread_barrier_init/destroy/wait`,
+  `pthread_spin_init/lock/trylock/unlock/destroy`,
+  `pthread_attr_init/destroy/setstacksize/getstacksize/setdetachstate/getdetachstate`
+  — plus the crt0 hook symbols `__pth_init` and `__pthread`.
+  The rest of AIX's export list is not provided.
+- `__multi_threaded`/`__n_pthreads` are exported by `libc.a(shr_64.o)` only
+  (libc owns the single instances; imports bind per module). Consequence: a
+  program linked against an archive that exports them (e.g. the stub
+  `libpthreads.a` in the sysroot, which records the import from
+  `libpthreads.a(shr_xpg5_64.o)`) leaves that import unresolved when run
+  against our module — aixemu prints "not exported" for it. Harmless in v1:
+  nothing calls it; crt0 only passes `&__n_pthreads` to the exec-init
+  routine, which ignores it.
+- No `__tls_get_addr`/`__tls_get_mod` (no `__thread` support in v1; the
+  per-thread state is the td behind r13, not ELF TLS).
+- crt0 hook chain (`docs/abi/crt0-64.md`): `libpthreads.a(init_64.o)` calls
+  `__pth_init(a, b, (int)c, __pthread)` via the `__pth_init_routine` hook.
+  Our `__pth_init` records nothing — all state is set up lazily at the first
+  `pthread_create` — and `__pthread` is a zeroed 16-word blob; its
+  size/contents are not established on AIX. Both contracts *(assumed*,
+  VM verification pending: run a `-lpthreads` program on the VM with
+  `LIBPATH` pointing at our libraries).
+- Attr objects are ours: `struct { long stacksize; long detachstate; }`
+  behind the public `void *` handle. The public attr entry points take
+  `pthread_attr_t *` — a slot holding the handle (AIX usage:
+  `pthread_attr_init(&attr); pthread_create(&t, &attr, ...)`) — and
+  `pthread_create` reads the object through the slot when it is non-NULL
+  (stack size + detach state; `EINVAL` for a NULL object in a non-NULL
+  slot). Defaults: stack size `TD_STACK` (256 KiB, *(assumed*, VM
+  checklist), detach state joinable. `pthread_attr_setstacksize` rejects
+  sizes below `PTHREAD_STACK_MIN` (16384, `sysroot/abi/macros.facts`).
+- Cancel state is inert in v1: there is no `pthread_cancel` and no
+  cancellation point, so `pthread_setcancelstate` reports the constant
+  previous state (`PTHREAD_CANCEL_ENABLE`) and `pthread_testcancel` never
+  fires. `pthread_sigmask` forwards to the kernel's `sigprocmask`: every
+  pthread is a kernel thread with its own mask, so the kernel call acts on
+  the caller's mask; it returns 0 or the positive error number.
+- `pthread_barrier_wait` returns 0 for every arriver (no
+  `PTHREAD_BARRIER_SERIAL_THREAD` designation, v1).
 
 ## Atomicity: lwarx/stwcx. reservations
 

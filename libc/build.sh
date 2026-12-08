@@ -139,4 +139,14 @@ printf 'iconv_open\niconv\niconv_close\n' > "$out/iconv.exp"
 rm -f "$out/libiconv.a"
 "$tc-ar" -X64 rc "$out/libiconv.a" "$out/shr4_64.o"
 
+# libpthreads.a(shr_xpg5_64.o): the pthread API over libc's private symbols.
+clang "${cflags[@]}" -c "$root/libc/pthread/shr_xpg5_64.c" -o "$out/pthread.o"
+{ echo '#! libc.a(shr_64.o)'; grep '^__aixlibc_pthread_' "$root/libc/private.exports"; } > "$out/pthread.imp"
+comm -12 <(sort "$root/libc/pthread/implemented.exports") \
+         <(awk '!/^#/{print $1}' "$root/sysroot/libs/libpthreads.a/shr_xpg5_64.o.exports" | sort -u) > "$out/pthread.exp"
+printf '__pth_init\n__pthread\n' >> "$out/pthread.exp"
+"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/pthread.imp" -bE:"$out/pthread.exp" -o "$out/shr_xpg5_64.o" "$out/pthread.o"
+rm -f "$out/libpthreads.a"
+"$tc-ar" -X64 rc "$out/libpthreads.a" "$out/shr_xpg5_64.o"
+
 echo "libc.a(shr_64.o): $(wc -l < "$out/exports") exports, $(wc -l < "$out/missing") of AIX's not provided yet"

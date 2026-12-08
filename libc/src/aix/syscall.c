@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include "kernel.h"
+#include "aix_td.h"
 
 #define R(x) ret((long)(x))
 static long ret(long r)
@@ -169,6 +170,15 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_msync: return R(__k_msync((void *)a, b, c));
 	case SYS_mremap: return -ENOSYS;
 	case SYS_sched_yield: __k_yield(); return 0;
+	case SYS_futex: {
+		/* musl passes the op in the 2nd arg with the private/flags bits
+		 * set; mask them (FUTEX_WAIT 0, FUTEX_WAKE 1). a=addr, b=op,
+		 * c=val/cnt, d=timespec (wait only). */
+		unsigned op = b & 0x7f;
+		if (op == 0) return __aix_futex_wait((int *)a, c, (const struct timespec *)d);
+		if (op == 1) return __aix_futex_wake((int *)a, c);
+		return -ENOSYS;
+	}
 	case SYS_times: return R(__k_times((void *)a));
 	case SYS_prlimit64:
 		if (a) return -ENOSYS;

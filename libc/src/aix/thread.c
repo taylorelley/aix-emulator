@@ -7,6 +7,7 @@
 #include <signal.h>
 #include "pthread_impl.h"
 #include "syscall.h"
+#include "aix_td.h"
 
 long (__syscall_cp)(syscall_arg_t n, syscall_arg_t a, syscall_arg_t b, syscall_arg_t c,
 		  syscall_arg_t d, syscall_arg_t e, syscall_arg_t f)
@@ -34,7 +35,13 @@ void __synccall(void (*func)(void *), void *ctx)
 
 int __clone(int (*func)(void *), void *stack, int flags, void *arg, ...)
 {
-	return -ENOSYS;
+	/* musl's __clone hook: start a kernel thread running func on the
+	 * caller-provided stack. v1 assumes the stack is a TD_STACK-sized region
+	 * based at `stack` (musl passes no size, and nothing in this build calls
+	 * __clone yet -- this completes the hook set). flags and the variadic
+	 * tail are unused on AIX. The cloned function must not return. */
+	(void)flags;
+	return (int)__aix_kernel_thread_run((void **)func, arg, stack, TD_STACK);
 }
 
 int __lsysinfo(void *info)

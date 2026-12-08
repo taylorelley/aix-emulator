@@ -155,3 +155,28 @@ behaviour-verified on AIX**.
 - The private headers name the word arrays (`__mt_word`, …); the open overlay
   (`sysroot/include-aix/bits/alltypes.h.in`) declares the same sizes as
   `struct { long __opaque[N]; }`. Sizes agree; only the member names differ.
+
+## Atomicity: lwarx/stwcx. reservations
+
+The 64-bit POWER load-synced / store-conditional pair is the only atomic
+read-modify-write primitive aixlibc's locks use (musl's `a_cas`, `a_swap`,
+`a_fetch_add` in `libc/arch/aix/atomic_arch.h` are built from it). The
+reservation contract, measured under aixemu and true of the ISA:
+
+- `lwarx` (load word and reserve) loads a word **and** establishes a
+  reservation on its address.
+- `stwcx.` (store word conditional) performs the store **only if** the
+  calling thread still holds a reservation on that exact address; it returns
+  a success bit either way (CR0 bit 2, masked as `0x20000000` in
+  `a_sc`). A `stwcx.` with **no preceding `lwarx`** has no reservation and
+  therefore **always fails** — it never stores. This was measured directly
+  (Task 2): a bare `stwcx.` returned failure with the word unchanged, while
+  `lwarx` + `stwcx.` on the same address succeeded.
+- The reservation is cleared by any successful store to the reserved region
+  and by a context switch, so a acquire/release pair must re-establish it
+  with `lwarx` every attempt.
+
+Consequence for libc: a spin acquisition must be the `lwarx`/`stwcx.` pair
+(`a_cas(l, 0, 1)`), never a bare `stwcx.`; a release is a plain store after a
+`sync` (`a_pre_llsc()`), not a conditional store. This is an interface fact
+about the primitive, not about any IBM implementation.

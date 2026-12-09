@@ -52,11 +52,13 @@ int kmod_flag(void) { return kmod_init_seen; }
 
 #else
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ldr.h>
 
 long __aix_loader_open(const char *spec, void **img_out);
 void *__aix_loader_sym(long handle, const char *name);
@@ -224,6 +226,35 @@ static void ck(int ok, const char *fmt, ...)
 	putchar('\n');
 }
 
+/* AIX's libc.a does not export strcmp (programs reach millicode via
+ * builtins -- docs/abi/crt0-64.md), so the probe cannot import it:
+ * hand-rolled equality. */
+static int streq(const char *a, const char *b)
+{
+	while (*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+/* Does a module name appear in the loadquery(L_GETINFO) list? The walk
+ * is bounded (64 chain entries). */
+static int lq_sees(const char *name)
+{
+	static char qbuf[8192];
+	if (loadquery(L_GETINFO, qbuf, sizeof qbuf) == -1)
+		return 0;
+	int n = 0;
+	for (struct ld_info *lp = (struct ld_info *)qbuf;
+	     lp && n < 64;
+	     lp = lp->ldinfo_next
+		     ? (struct ld_info *)((char *)lp + lp->ldinfo_next) : 0, n++)
+		if (strstr(lp->ldinfo_filename, name))
+			return 1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
@@ -349,6 +380,140 @@ int main(int argc, char **argv)
 	} else {
 		ck(0, "fixtures libx.a/libparent.a not built (need libkmodmod.a + libgreet.a): broken-dep check FAILED");
 	}
+
+	/* ---- 8. PUBLIC API: dlopen/dlsym/dlclose/dlerror ----
+	 * Oracle: kloader-dl 13/13 on real AIX (vm-probe-evidence.md); each
+	 * check cites the observation it reproduces. greet() itself is NOT
+	 * called here: its printf import is unresolved under the mini-loader
+	 * (task-1 report concern 2 -- the call is Task 3's VM gate); the
+	 * constructor side effect is proven through the import-free kmod
+	 * module instead. */
+	/* Hand-declared: no open header declares these (kloader-dl.c records
+	 * the AIX 7.2 Technical Reference forms; the oracle probe calls
+	 * load(path, flags, 0) with three arguments). *(assumed)* */
+	void *load(const char *ModuleName, unsigned Flags, const char *LibraryPath);
+	int loadbind(int Flag, void *ExportPointer, void *ImportPointer);
+	int unload(void *FunctionPointer);
+
+	dlerror();   /* clear any state before the null-after-success check */
+	void *ph = dlopen(greet, RTLD_NOW | RTLD_MEMBER);
+	char *pm = dlerror();
+	ck(ph != 0 && (long)ph > 0 && (long)ph < 1024,
+	   "dlopen: ph=%p (small-int handle, obs 1)", ph);
+	ck(pm == 0, "dlerror null after success (obs 1): %s", pm ? pm : "(null)");
+	if (ph) {
+		/* obs 2: the module appears in the loadquery list */
+		int seen = lq_sees("libgreet");
+		ck(seen, "loadquery sees libgreet after dlopen (obs 2)");
+	}
+
+	void *ph2 = dlopen(greet, RTLD_NOW | RTLD_MEMBER);
+	ck(ph2 != 0 && ph2 != ph, "dlopen again: ph2=%p (new handle per call, obs 3)", ph2);
+
+	void *pgreetf = dlsym(ph, "greet");
+	ck(pgreetf != 0, "dlsym(ph, greet): %p (function descriptor, obs 4)", pgreetf);
+	void *pcnt = dlsym(ph, "greet_count");
+	ck(pcnt != 0, "dlsym(ph, greet_count): %p (data export, obs 5)", pcnt);
+	void *pmiss = dlsym(ph, "kloader_nosuch_symbol");
+	pm = dlerror();
+	ck(pmiss == 0 && pm && streq(pm, "Function not implemented (kloader_nosuch_symbol)"),
+	   "dlsym(missing): %p dlerror=%s (obs 6 pattern)", pmiss, pm ? pm : "(null)");
+
+	/* obs 4 (constructor side effect) through the import-free module */
+	void *pk = dlopen(kmod, RTLD_NOW | RTLD_MEMBER);
+	ck(pk != 0, "dlopen(kmod): ph=%p", pk);
+	if (pk) {
+		int (*flag)(void) = (int (*)(void))dlsym(pk, "kmod_flag");
+		int fr = flag ? flag() : -1;
+		ck(fr == 42, "kmod_flag(): %d (constructor ran on dlopen, obs 4)", fr);
+	}
+
+	/* obs 7-8: dlclose, then the second close */
+	int c1 = dlclose(ph);
+	pm = dlerror();
+	ck(c1 == 0, "dlclose(ph): r=%d (obs 7; dlerror=%s)", c1, pm ? pm : "(null)");
+	int c2 = dlclose(ph);
+	pm = dlerror();
+	ck(c2 == 22 && errno == 22 && pm && streq(pm, "Invalid argument"),
+	   "dlclose(ph) again: r=%d errno=%d dlerror=%s (obs 8)", c2, errno,
+	   pm ? pm : "(null)");
+	dlclose(ph2);
+	if (pk)
+		dlclose(pk);
+
+	/* obs 9: nonexistent member -> ENOENT + catalog dlerror, one-shot */
+	void *pnh = dlopen("kmod-no-such-lib.a(shr_64.o)", RTLD_NOW | RTLD_MEMBER);
+	pm = dlerror();
+	ck(pnh == 0 && errno == ENOENT,
+	   "dlopen(nonexistent member): ph=%p errno=%d (obs 9 ENOENT)", pnh, errno);
+	ck(pm && strstr(pm, "0509-022 Cannot load module")
+	   && strstr(pm, "0509-026 System error"),
+	   "dlerror catalog pattern: %s (obs 9)", pm ? pm : "(null)");
+	pm = dlerror();
+	ck(pm == 0, "dlerror one-shot (second call null, obs 9): %s", pm ? pm : "(null)");
+
+	/* obs 10: non-archive -> EACCES + strerror dlerror */
+	void *pdh = dlopen("/tmp", RTLD_NOW | RTLD_MEMBER);
+	pm = dlerror();
+	ck(pdh == 0 && errno == EACCES,
+	   "dlopen(/tmp): ph=%p errno=%d (obs 10 EACCES)", pdh, errno);
+	ck(pm && streq(pm, "Permission denied"), "dlerror=%s (obs 10)", pm ? pm : "(null)");
+
+	/* obs 11: dlsym(NULL) -> 0 + EINVAL */
+	void *pz = dlsym(0, "greet");
+	ck(pz == 0 && errno == EINVAL, "dlsym(NULL): %p errno=%d (obs 11)", pz, errno);
+	dlerror();   /* clear */
+
+	/* a dlopen after a dlclose works (slot reuse *(assumed)*) */
+	void *ph3 = dlopen(greet, RTLD_NOW | RTLD_MEMBER);
+	ck(ph3 != 0, "dlopen after close: ph=%p (reuse-or-new not observed; "
+	   "lowest free slot chosen)", ph3);
+	if (ph3)
+		dlclose(ph3);
+
+	/* ---- 9. load/loadbind/unload/loadquery (obs 2, 12, 13) ---- */
+	/* obs 12: without L_LOADMEMBER (0x100) the whole string is a file
+	 * name -> ENOENT (the oracle's single-bit scan found 0x100 the only
+	 * bit that succeeds) */
+	void *pe0 = load(greet, 0, 0);
+	ck(pe0 == 0 && errno == ENOENT, "load(flags=0): %p errno=%d (obs 12)", pe0, errno);
+	void *pe80 = load(greet, 0x80, 0);
+	ck(pe80 == 0 && errno == ENOENT, "load(flags=0x80): %p errno=%d (obs 12)", pe80, errno);
+
+	/* obs 12: L_LOADMEMBER -> the module DATA base; errno untouched on
+	 * success (a stale 2 was observed); idempotent (same return) */
+	errno = EIO;
+	void *pentry = load(greet, 0x100, 0);
+	int sentinel = errno;
+	ck(pentry != 0, "load(0x100): %p (DATA base, obs 12)", pentry);
+	ck(sentinel == EIO, "load success leaves errno untouched (obs 12: %d)", sentinel);
+	void *entry2 = load(greet, 0x100, 0);
+	ck(entry2 == pentry, "load idempotent: %p == %p (obs 12)", entry2, pentry);
+
+	/* obs 13: loadbind(0, pentry, pentry) -> 0 */
+	int rb = loadbind(0, pentry, pentry);
+	ck(rb == 0, "loadbind(0, pentry, pentry): r=%d (obs 13)", rb);
+
+	/* obs 13: unload(pentry) -> 0, twice OK, module stays listed */
+	int ru = unload(pentry);
+	ck(ru == 0, "unload(pentry): r=%d (obs 13)", ru);
+	int ru2 = unload(pentry);
+	ck(ru2 == 0, "unload(pentry) again: r=%d (obs 13)", ru2);
+	ck(lq_sees("libgreet"), "loadquery still sees libgreet after unload (obs 13)");
+
+	/* obs 13: unload of a bogus address -> -1 + EINVAL; load of a
+	 * nonexistent member -> 0 + ENOENT */
+	int rbog = unload((void *)0x1234);
+	ck(rbog == -1 && errno == EINVAL,
+	   "unload(0x1234): r=%d errno=%d (obs 13 EINVAL)", rbog, errno);
+	void *en = load("kmod-no-such-lib.a(shr_64.o)", 0x100, 0);
+	ck(en == 0 && errno == ENOENT,
+	   "load(nonexistent, 0x100): %p errno=%d (obs 13)", en, errno);
+
+	/* obs 2: loadquery(L_GETINFO) lists the module with textorg/dataorg
+	 * (scope divergence: our list = mini-loader modules + nothing else;
+	 * the system-loaded modules are not reproducible from guest code) */
+	ck(lq_sees("libgreet"), "loadquery sees libgreet after load (obs 2/13)");
 
 	printf("%s kmodload (%d/%d checks)\n", nfail ? "FAIL" : "OK",
 	       ncheck - nfail, ncheck);

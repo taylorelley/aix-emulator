@@ -62,4 +62,22 @@ int __aix_loader_close(long handle);
  * errno EINVAL for a bogus handle. */
 long __aix_loader_data_base(long handle);
 
+/* ---- internal helpers for the public API layer (same module) ---- */
+
+/* Open WITHOUT member extraction: the whole spec is the file name
+ * (load() without L_LOADMEMBER -- the oracle's flags 0..0x80 case,
+ * where "archive(member)" is treated as a file name and fails ENOENT). */
+long __aix_loader_open_plain(const char *spec, void **img_out);
+
+/* Nonzero when the handle is a live module. */
+int __aix_loader_live(long handle);
+
+/* The module's file name (0 for a bogus handle) -- for loadquery
+ * record building without committing to a caller buffer. */
+const char *__aix_loader_file(long handle);
+
+/* The i-th loaded module's handle (0-based registry order); 0 when
+ * there is none more. For loadquery enumeration. */
+long __aix_loader_at(long i);
+
 #endif

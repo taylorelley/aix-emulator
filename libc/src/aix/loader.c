@@ -30,10 +30,13 @@
  *    as in aixemu). Deferred imports resolve within the open's module
  *    tree, not process-wide.
  */
+#include <dlfcn.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ldr.h>
 #include "kernel.h"
 #include "loader.h"
 
@@ -582,8 +585,10 @@ static void unload_tree(struct lmod *head, int fini)
  * on failure; once it is in the tree, the tree owns it (the caller
  * frees the whole tree on any failure). Deps are loaded recursively
  * (spec-deduped in the tree, depth-bounded); a failed dep leaves NULL
- * and does not fail the open. */
-static struct lmod *open_mod(const char *spec, struct open_ctx *ctx)
+ * and does not fail the open. `member': extract "archive(member)" --
+ * load() without L_LOADMEMBER passes 0 (the whole spec is the file
+ * name; oracle ENOENT). */
+static struct lmod *open_mod(const char *spec, struct open_ctx *ctx, int member)
 {
 	if (ctx->depth >= LMOD_DEPTH) {
 		errno = EACCES;
@@ -593,8 +598,7 @@ static struct lmod *open_mod(const char *spec, struct open_ctx *ctx)
 	memset(m, 0, sizeof *m);
 	m->spec = xstrdup(spec);
 
-	/* "path" or "path(member)" -- the oracle's member syntax. */
-	const char *lp = strchr(spec, '(');
+	const char *lp = member ? strchr(spec, '(') : 0;
 	if (lp && spec[strlen(spec) - 1] == ')') {
 		size_t fl = lp - spec;
 		m->file = xmalloc(fl + 1);
@@ -645,7 +649,7 @@ static struct lmod *open_mod(const char *spec, struct open_ctx *ctx)
 			snprintf(dep, sizeof dep, "%s", b);
 		struct lmod *d = find_in_tree(ctx, dep);
 		if (!d)
-			d = open_mod(dep, ctx);
+			d = open_mod(dep, ctx, 1);
 		m->deps[i] = d;
 	}
 	ctx->depth--;
@@ -684,7 +688,7 @@ long __aix_loader_open(const char *spec, void **img_out)
 		return -ENOMEM;
 	}
 	struct open_ctx ctx = {0, 0};
-	struct lmod *m = open_mod(spec, &ctx);
+	struct lmod *m = open_mod(spec, &ctx, 1);
 	if (!m) {
 		int e = errno ? errno : EACCES;
 		unload_tree(ctx.tree, 0);
@@ -696,6 +700,54 @@ long __aix_loader_open(const char *spec, void **img_out)
 	if (img_out)
 		*img_out = m->img;
 	return slot;
+}
+
+long __aix_loader_open_plain(const char *spec, void **img_out)
+{
+	if (!spec || !*spec) {
+		errno = EINVAL;
+		return -EINVAL;
+	}
+	long slot = slot_alloc();
+	if (!slot) {
+		errno = ENOMEM;
+		return -ENOMEM;
+	}
+	struct open_ctx ctx = {0, 0};
+	struct lmod *m = open_mod(spec, &ctx, 0);
+	if (!m) {
+		int e = errno ? errno : EACCES;
+		unload_tree(ctx.tree, 0);
+		return -e;
+	}
+	m->tree = ctx.tree;
+	registry[slot - 1] = m;
+	m->handle = slot;
+	if (img_out)
+		*img_out = m->img;
+	return slot;
+}
+
+int __aix_loader_live(long handle)
+{
+	return slot_get(handle) != 0;
+}
+
+const char *__aix_loader_file(long handle)
+{
+	struct lmod *m = slot_get(handle);
+	return m ? m->file : 0;
+}
+
+long __aix_loader_at(long i)
+{
+	if (i < 0)
+		return 0;
+	long n = 0;
+	for (int j = 0; j < LMOD_MAX; j++)
+		if (registry[j] && n++ == i)
+			return j + 1;
+	return 0;
 }
 
 void *__aix_loader_sym(long handle, const char *name)
@@ -749,4 +801,313 @@ long __aix_loader_data_base(long handle)
 		return 0;
 	}
 	return (long)m->data;
+}
+/* ==========================================================================
+ * PUBLIC API (Task 2): dlopen/dlsym/dlclose/dlerror + the load family,
+ * over the core above. Oracle: kloader-dl 13/13 on real AIX 7.2 TL4 SP2
+ * (docs/abi/aixlibc.md § Loader interface; vm-probe-evidence.md) -- every
+ * oracle-pinned behaviour is marked (obs N) with the observation number.
+ *
+ * Handle model (plan design decision #4): our own table, small-integer
+ * handles (the core's slot+1, cast to void*); values need not match
+ * IBM's -- programs treat handles opaquely. A new handle per dlopen call
+ * (obs 3); after a dlclose a new dlopen may reuse the lowest free slot
+ * *(assumed)* -- reuse-or-new was not observed.
+ *
+ * Single-threaded contract (file header): the dlerror state and the
+ * load cache are unguarded.
+ * ========================================================================= */
+
+/* L_LOADMEMBER: the oracle's single-bit scan found 0x100 the only flag
+ * bit that loads "archive(member)" (kloader-dl, VM); no open header
+ * defines it. */
+#define L_LOADMEMBER 0x100
+
+/* ---- dlerror state: one-shot (cleared on read; obs 1, 9) ---- */
+static char dl_err_buf[256];
+static char *dl_err_msg;
+
+static void dl_seterr(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(dl_err_buf, sizeof dl_err_buf, fmt, ap);
+	va_end(ap);
+	dl_err_msg = dl_err_buf;
+}
+
+/* The module name a dlopen failure message refers to: the member name
+ * for "archive(member)" specs (obs 9: "Cannot load module shr_64.o"),
+ * else the file's basename. */
+static const char *dl_modname(const char *spec, char *buf, size_t n)
+{
+	const char *lp = strchr(spec, '(');
+	if (lp && spec[strlen(spec) - 1] == ')') {
+		size_t l = strlen(spec) - 1 - (lp + 1 - spec);  /* member, no ')' */
+		if (l >= n)
+			l = n - 1;
+		memcpy(buf, lp + 1, l);
+		buf[l] = 0;
+		return buf;
+	}
+	const char *base = strrchr(spec, '/');
+	snprintf(buf, n, "%s", base ? base + 1 : spec);
+	return buf;
+}
+
+void *dlopen(const char *path, int flags)
+{
+	(void)flags;   /* RTLD_* accepted; the member syntax is spec-driven
+			* (the oracle's RTLD_MEMBER loads carry "(member)") */
+	/* The loader ruling: errno untouched on success (obs 1) -- including
+	 * errno left by a failed dependency load inside a successful open. */
+	int saved_errno = errno;
+	if (!path) {
+		errno = EINVAL;
+		dl_seterr("Invalid argument");
+		return 0;
+	}
+	void *img;
+	long h = __aix_loader_open(path, &img);
+	if (h < 0) {
+		char name[256];
+		dl_modname(path, name, sizeof name);
+		if (errno == ENOENT)
+			/* obs 9: catalog-style message for a failed module
+			 * load. The recorded oracle text ends "System error..."
+			 * (the record truncates); reproduced as recorded,
+			 * tail *(assumed)*. */
+			dl_seterr("0509-022 Cannot load module %s. / 0509-026 System error...", name);
+		else
+			/* obs 10: EACCES -> "Permission denied" (strerror) */
+			dl_seterr("%s", strerror(errno));
+		return 0;
+	}
+	dl_err_msg = 0;   /* obs 1: dlerror null after a successful dlopen */
+	errno = saved_errno;
+	return (void *)h;   /* obs 1: small-int handle */
+}
+
+void *dlsym(void *handle, const char *name)
+{
+	int saved_errno = errno;
+	long h = (long)handle;
+	if (!__aix_loader_live(h)) {
+		/* obs 11: dlsym(NULL/bogus) -> 0 + EINVAL */
+		errno = EINVAL;
+		dl_seterr("Invalid argument");
+		return 0;
+	}
+	void *a = __aix_loader_sym(h, name);
+	if (!a) {
+		if (name) {
+			/* Missing symbol (obs 6): errno untouched on AIX
+			 * (not recorded); the message pattern is observed. */
+			dl_seterr("Function not implemented (%s)", name);
+			errno = saved_errno;
+		} else {
+			errno = EINVAL;
+			dl_seterr("Invalid argument");
+		}
+	} else {
+		errno = saved_errno;
+	}
+	return a;
+}
+
+/* load() idempotence: spec -> loaded module (obs 12: a second load of
+ * the same module returns the same data base). */
+struct load_ent {
+	char *spec;
+	long handle;
+	void *data_base;
+	struct load_ent *next;
+};
+static struct load_ent *load_cache;
+
+static void load_cache_drop(long handle)
+{
+	struct load_ent **q = &load_cache;
+	while (*q) {
+		if ((*q)->handle == handle) {
+			struct load_ent *e = *q;
+			*q = e->next;
+			free(e->spec);
+			free(e);
+			return;
+		}
+		q = &(*q)->next;
+	}
+}
+
+/* Is p a loaded module's data base (load cache or any registry module)?
+ * The oracle's unload/loadbind entry values are load() returns. */
+static int known_data_base(void *p)
+{
+	for (struct load_ent *e = load_cache; e; e = e->next)
+		if (e->data_base == p)
+			return 1;
+	for (long i = 0;; i++) {
+		long h = __aix_loader_at(i);
+		if (!h)
+			break;
+		if (__aix_loader_data_base(h) == (long)p)
+			return 1;
+	}
+	return 0;
+}
+
+int dlclose(void *handle)
+{
+	int saved_errno = errno;
+	long h = (long)handle;
+	if (__aix_loader_close(h) < 0) {
+		/* obs 8: second close -> r=22 (the errno value itself),
+		 * errno=22, dlerror "Invalid argument" */
+		errno = EINVAL;
+		dl_seterr("Invalid argument");
+		return EINVAL;
+	}
+	/* The module is gone: drop any load-cache entry (its data base
+	 * would dangle). */
+	load_cache_drop(h);
+	dl_err_msg = 0;
+	errno = saved_errno;
+	return 0;
+}
+
+char *dlerror(void)
+{
+	char *e = dl_err_msg;
+	dl_err_msg = 0;
+	return e;
+}
+
+/* ---- the load family ----
+ * Prototypes *(assumed)*: no open header declares load/loadbind/unload
+ * (the sysroot's <sys/ldr.h> has only loadquery/struct ld_info). The
+ * forms below are the AIX 7.2 Technical Reference ones recorded in
+ * tests/aixemu/progs/kloader-dl.c, which the oracle probe called as
+ * load(path, flags, 0). LibraryPath is accepted and ignored: the oracle
+ * never exercises path search, and dependencies resolve relative to the
+ * cwd as the core does. */
+
+void *load(const char *path, unsigned flags, const char *libpath)
+{
+	(void)libpath;
+	/* obs 12: errno untouched on success (a stale 2 was observed);
+	 * internal dependency-load failures must not leak out. */
+	int saved_errno = errno;
+	if (!path) {
+		errno = EINVAL;
+		return 0;
+	}
+	if (!(flags & L_LOADMEMBER)) {
+		/* obs 12: without the member bit the whole string is a
+		 * file name -> ENOENT (no member extraction) */
+		long h = __aix_loader_open_plain(path, 0);
+		if (h < 0)
+			return 0;   /* errno from the core */
+		void *db = (void *)__aix_loader_data_base(h);
+		struct load_ent *e = xmalloc(sizeof *e);
+		e->spec = xstrdup(path);
+		e->handle = h;
+		e->data_base = db;
+		e->next = load_cache;
+		load_cache = e;
+		errno = saved_errno;
+		return db;
+	}
+	for (struct load_ent *e = load_cache; e; e = e->next)
+		if (!strcmp(e->spec, path)) {
+			errno = saved_errno;   /* obs 12: idempotent; errno
+						 * untouched on success */
+			return e->data_base;
+		}
+	long h = __aix_loader_open(path, 0);
+	if (h < 0)
+		return 0;   /* errno from the core (obs 13: ENOENT) */
+	void *db = (void *)__aix_loader_data_base(h);
+	struct load_ent *e = xmalloc(sizeof *e);
+	e->spec = xstrdup(path);
+	e->handle = h;
+	e->data_base = db;
+	e->next = load_cache;
+	load_cache = e;
+	errno = saved_errno;
+	return db;   /* obs 12: the module DATA base */
+}
+
+int loadbind(int flag, void *export_ptr, void *import_ptr)
+{
+	(void)flag;   /* documented unused (kloader-dl) */
+	int saved_errno = errno;
+	/* obs 13: loadbind(0, entry, entry) -> 0, entry = a load() return.
+	 * Bogus shapes were not observed: unknown pointers -> -1 + EINVAL
+	 * *(assumed)*. */
+	if (!known_data_base(export_ptr) || !known_data_base(import_ptr)) {
+		errno = EINVAL;
+		return -1;
+	}
+	errno = saved_errno;
+	return 0;
+}
+
+int unload(void *fp)
+{
+	int saved_errno = errno;
+	/* obs 13: unload(entry) -> 0, twice OK, and the module STAYS listed
+	 * (a no-op after validation); unload(bogus) -> -1 + EINVAL. */
+	if (!known_data_base(fp)) {
+		errno = EINVAL;
+		return -1;
+	}
+	errno = saved_errno;
+	return 0;
+}
+
+/* Scope divergence (plan design decision #3, documented): our list holds
+ * the modules the mini-loader loaded (dlopen and load). The system-loaded
+ * modules (libc.a, libiconv.a, locale modules...) and the main program
+ * are not reproducible from guest code -- the loader block carries no
+ * module info (probe evidence: kblock-call/kloadquery). The kloader-dl
+ * gate ("loadquery sees libgreet") is satisfied.
+ * L_GETINFO (2) only; other commands -> -1 + EINVAL *(assumed)*. Buffer
+ * validation mirrors the kernel's kloadquery (too small -> ENOMEM;
+ * errno untouched on success). One record per open module (an instance
+ * per dlopen -- IBM refcounts; divergence documented). */
+int loadquery(int cmd, void *buf, unsigned int len)
+{
+	int saved_errno = errno;
+	if (cmd != L_GETINFO) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!buf || len < sizeof(unsigned int)) {
+		errno = ENOMEM;
+		return -1;
+	}
+	unsigned long offs[LMOD_MAX + 1];
+	int n = 0;
+	unsigned long used = 0;
+	for (long i = 0; i < LMOD_MAX; i++) {
+		long h = __aix_loader_at(i);
+		if (!h)
+			continue;
+		const char *fn = __aix_loader_file(h);
+		/* ld_info prefix (48, measured) + filename, 8-aligned stride */
+		unsigned long stride = (48 + strlen(fn) + 1 + 7) & ~7UL;
+		if (used + stride > len)
+			break;
+		__aix_loader_info(h, (char *)buf + used);
+		offs[n++] = used;
+		used += stride;
+	}
+	for (int i = 0; i < n; i++)   /* chain: next offset, 0 for the last */
+		*(unsigned int *)((char *)buf + offs[i]) =
+			i + 1 < n ? (unsigned int)(offs[i + 1] - offs[i]) : 0;
+	if (!n)
+		*(unsigned int *)buf = 0;   /* empty list */
+	errno = saved_errno;
+	return 0;
 }

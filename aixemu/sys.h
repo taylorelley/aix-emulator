@@ -87,6 +87,7 @@ extern int trace;
 struct module;
 struct module *load_module(const char *spec, int is_exe);
 u64 module_entry(struct module *);
+u64 module_data_base(struct module *);
 void module_where(u64 addr, char *buf, size_t n);
 extern const char *const *lib_search;
 #endif

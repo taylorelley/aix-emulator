@@ -136,6 +136,8 @@ static long k_brk(long addr)
 }
 
 static long usl_term_mods(long block);
+static long usl_cb0(long, long, long, long);
+static long usl_cb16(long, long, long, long);
 
 /* getuidx/getgidx(which): AIX ID_EFFECTIVE 1, ID_REAL 2, ID_SAVED 4, ID_LOGIN 8 */
 static long k_getuidx(long which) { return lsys0(which == 1 ? SYS_geteuid : SYS_getuid); }
@@ -191,7 +193,12 @@ static long k_read_sysconfig(long buf, long n, long cmd, long arg)
 			    * clears errno on success, and the VM showed 0) */
 	if (buf)
 		return 0; /* VM: (buf,256,0,0) -> 0, buffer untouched; the
-			   * observed buffer shape wrote nothing, so we do too */
+			   * observed buffer shape wrote nothing, so we do too.
+			   * *(assumed)*: this generalizes that ONE observed shape
+			   * to ANY buf != 0 -- deliberately diverging from the
+			   * unobserved->ENOSYS default below, because IBM libc's
+			   * init calls read_sysconfig(ptr, 14, 24, 0) and that
+			   * call must stop being ENOSYS for the load path. */
 	set_errno(109); /* ENOSYS: unobserved shape *(assumed)* */
 	return -1;
 }
@@ -211,6 +218,7 @@ static const struct kimpl kimpls[] = {
 	{"kwrite", k_kwrite}, {"kread", k_kread}, {"_exit", k_exit}, {"getpid", k_getpid},
 	{"_getpid", k_getpid}, {"getppid", k_getppid}, {"_getppid", k_getppid}, {"sbrk", k_sbrk},
 	{"brk", k_brk}, {"__libc_sbrk", k_sbrk}, {"usl_cb+80", usl_term_mods},
+	{"usl_cb+0", usl_cb0}, {"usl_cb+16", usl_cb16},
 	{"getuidx", k_getuidx}, {"getgidx", k_getgidx}, {"kioctl", k_kioctl},
 	{"kopen", k_kopen}, {"kopenx", k_kopenx}, {"kopenxat", k_kopenxat}, {"close", k_close},
 	{"kfcntl", k_kfcntl}, {"statx", k_statx}, {"statxat", k_statxat}, {"fstatx", k_fstatx},
@@ -467,6 +475,50 @@ static long usl_term_mods(long block)
 		eprintf("[init] usl: terminate modules\n");
 	return 0;
 }
+
+/* Loader-block callback +0: the runtime module load. Shape observed under
+ * IBM libc: (path, flags, ptr, block) -- e.g. dlopen("/tmp/.../libplug.a
+ * (shr_64.o)", RTLD_NOW|RTLD_MEMBER) calls it with path=the spec, flags
+ * 0x1010380 (L_LOADMEMBER 0x100 set), ptr=NULL. Contract (M2-observed, our
+ * libc): return the module's data base on success, idempotent, errno
+ * untouched. We map/relocate/bind/init the XCOFF module via the load-time
+ * machinery (xcoff.c load_module) and return its data base. */
+static long usl_cb0(long path, long flags, long ptr, long block)
+{
+	(void)flags, (void)ptr, (void)block;
+	struct module *m = load_module((const char *)path, 0);
+	if (!m) {
+		set_errno(2); /* ENOENT: cannot load */
+		return -1;
+	}
+	if (trace)
+		eprintf("[usl] cb+0 loaded %s: data base %lx\n", (const char *)path,
+			(u64)module_data_base(m));
+	return (long)module_data_base(m);
+}
+
+/* Loader-block callback +16: dlopen's first callback, shape (cmd, buf, n, block).
+ * Observed cmd=2 with a 4096-byte buffer. CONTRACT (identified by iteration):
+ * a check/query -- returning 0 lets dlopen proceed to the load callback (+0).
+ * Filling the buffer with ld_info records makes IBM libc fault (it is not a
+ * loadquery output buffer here -- M2's "not loadquery" ruling holds), so we
+ * leave it untouched and return 0. */
+static long usl_cb16(long cmd, long buf, long n, long block)
+{
+	(void)cmd, (void)buf, (void)n, (void)block;
+	return 0;
+}
+
+/* Loader-block callbacks +24, +72, +104 (and the rest of the 15-entry table)
+ * are NOT implemented: their contracts could not be identified within this
+ * task. Observed under IBM libc (shlib dlopen): after +0 loads, libc calls
+ * +72(data_base, 0x200, ...), re-calls +16, then runs a +104 loop with a
+ * DOUBLING second argument (8000, 16000, ... -> overflow) interleaved with
+ * __libc_sbrk, ending in ENOMEM ("Not enough space") -- the shape of a
+ * loadquery(L_GETINFO) buffer-retry, but the loop is not gated by +104's
+ * return value or buffer contents, so dlopen does not complete. These stay
+ * as unimplemented stubs (ENOSYS); see the task report for the evidence and
+ * the hypothesis list. */
 
 /* _system_configuration: the nonzero words observed on the AIX 7.2 VM (the
  * M4 ksysinfo record; values verbatim from the VM dump). Static defaults per

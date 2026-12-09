@@ -310,12 +310,20 @@ struct module *load_module(const char *spec, int is_exe)
 	char found[1024];
 	u64 size;
 	u8 *img = is_exe ? read_file(spec, &size) : find_file(NULL, base, &size, found, sizeof found);
-	if (!img)
-		die("cannot find %s (searched --lib directories)", is_exe ? spec : base);
+	if (!img) {
+		/* Load-time (exe) failure is fatal; a runtime load of a missing
+		 * module is an error the caller handles (returns -1/ENOENT). */
+		if (is_exe)
+			die("cannot find %s (searched --lib directories)", spec);
+		return NULL;
+	}
 	if (member[0]) {
 		img = archive_member(img, size, member, &size);
-		if (!img)
-			die("%s: no member %s", base, member);
+		if (!img) {
+			if (is_exe)
+				die("%s: no member %s", base, member);
+			return NULL;
+		}
 	}
 	m->img = img;
 	m->size = size;
@@ -365,4 +373,12 @@ void module_where(u64 a, char *buf, size_t n)
 u64 module_data_end(struct module *m)
 {
 	return m->bss_end + m->ddelta;
+}
+
+/* The module's data base: the relocated start of its data section. This is
+ * what the loader-block load callback (+0) returns to the caller (the M2-
+ * observed load contract: the data base, idempotent, errno untouched). */
+u64 module_data_base(struct module *m)
+{
+	return m->data_vaddr + m->ddelta;
 }

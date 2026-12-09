@@ -20,7 +20,13 @@ check "hello + exit status" $'hello from a Linux-linked AIX binary\n2' bash -c "
 
 "$root/tests/runtime/build.sh" >/dev/null 2>&1
 rt="$root/build/runtime"
-for t in libc jmp math int128 threads; do
+# shlib hardcodes /tmp/aixkit-runtime (the VM staging path) for its
+# dlopen'd libplug.a and its load-time libgreet.a import; stage the
+# archives there so the suite is self-contained (tests/runtime/shlib
+# is a read-only gate).
+mkdir -p /tmp/aixkit-runtime
+cp -f "$rt/libgreet.a" "$rt/libplug.a" /tmp/aixkit-runtime/
+for t in libc jmp math int128 threads shlib; do
   got=$(cd "$rt" && AIXEMU_LIB="$lib:." "$E" "./$t" 2>&1 | tail -1)
   if [[ $got == OK* ]]; then echo "PASS runtime $t"; else echo "FAIL runtime $t: $got"; fail=1; fi
 done

@@ -27,7 +27,24 @@
  *       -Wl,-bI:tests/aixemu/progs/ksysinfo.imp -o /tmp/ksysinfo
  * VM:     /tmp/ksysinfo                       (via vm/remote.sh)
  * aixemu: AIXEMU_LIB=build/libc aixemu/aixemu /tmp/ksysinfo
- * Expected: "ksysinfo: done" and exit 0 (observation probe). */
+ *
+ * Assertion mode (M4 task 7): the probe now asserts the AIX record and exits
+ * non-zero on any mismatch, so it can gate a suite. The OBS lines are kept
+ * unchanged (the VM record is still readable from the output). Four
+ * by-design deltas from the raw VM record are EXPECTED, not failures:
+ *  1. nodename/gethostname = "aixemu" (or $AIXEMU_NODENAME) -- the policy
+ *     name; the VM's own hostname ("aixvm") must not be chased and the
+ *     Linux host name must not leak.
+ *  2. Xint@+116 = 1, Xfrac@+120 = 1 (VM: 125/64) -- computed, because
+ *     qemu-ppc64's mftb is already nanoseconds (the clock words in
+ *     _system_configuration).
+ *  3. _system_TB_config[0] is the runtime realtime-monotonic offset
+ *     (asserted nonzero only; the VM value is machine-specific).
+ *  4. sysconf processor counts are host-derived (deferred by ruling) --
+ *     printed, not asserted.
+ * On the VM itself, delta 1 makes the nodename check fail by design: the
+ * assertion record is aixemu's, the VM run is the observation it was
+ * built from. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +57,32 @@ extern unsigned long _system_TB_config[];
 long read_sysconfig(long, long, long, long);
 long sysconfig(long, long, long, long);
 
+static int fails;
+
+static void ckl(const char *what, long got, long want)
+{
+	if (got != want) {
+		printf("FAIL %s: %ld, want %ld\n", what, got, want);
+		fails++;
+	}
+}
+
+static void cks(const char *what, const char *got, const char *want)
+{
+	if (!got || strcmp(got, want)) {
+		printf("FAIL %s: [%s], want [%s]\n", what, got ? got : "(null)", want);
+		fails++;
+	}
+}
+
+/* uname/gethostname nodename policy (docs/abi/aixemu.md): $AIXEMU_NODENAME
+ * when set and non-empty, else "aixemu". The host hostname is never read. */
+static const char *want_nodename(void)
+{
+	const char *e = getenv("AIXEMU_NODENAME");
+	return (e && *e) ? e : "aixemu";
+}
+
 int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
@@ -51,6 +94,7 @@ int main(void)
 		memset(&u, 0, sizeof u);
 		errno = 0;
 		int r = uname(&u);
+		const int r0 = r;
 		printf("OBS S1 uname r=%d errno=%d\n", r, errno);
 		printf("OBS S1 sysname=[%s]\n", u.sysname);
 		printf("OBS S1 nodename=[%s]\n", u.nodename);
@@ -62,6 +106,14 @@ int main(void)
 		r = gethostname(hn, sizeof hn);
 		hn[sizeof hn - 1] = 0;
 		printf("OBS S1 gethostname r=%d errno=%d name=[%s]\n", r, errno, hn);
+		ckl("S1 uname r", r0, 0);
+		cks("S1 sysname", u.sysname, "AIX");
+		cks("S1 release", u.release, "2");
+		cks("S1 version", u.version, "7");
+		cks("S1 machine", u.machine, "000000000000");
+		cks("S1 nodename", u.nodename, want_nodename());
+		ckl("S1 gethostname r", r, 0);
+		cks("S1 gethostname", hn, want_nodename());
 	}
 
 	/* S2: _system_configuration words */
@@ -77,6 +129,39 @@ int main(void)
 		       ((const int *)_system_configuration)[120 / 4]);
 		printf("OBS S2 _system_TB_config[0..1]=%lx %lx\n",
 		       _system_TB_config[0], _system_TB_config[1]);
+		/* The AIX record: the nonzero words of the VM dump, with the two
+		 * computed clock words as aixemu fills them (Xint/Xfrac halves
+		 * = 1 under qemu's ns mftb -- by-design delta 2). Words not
+		 * listed must be zero, as on the VM. */
+		static const struct { int off; unsigned long val; } want[] = {
+			{0, 0x200010000UL}, {8, 0x30800000000040UL}, {16, 0x400000001UL},
+			{24, 0x800000008000UL}, {40, 0x8000000080UL}, {48, 0x8000000080UL},
+			{96, 0x200000000UL}, {104, 0x3UL},
+			{112, 0xa00000001UL}, /* VM a0000007d: Xint half computed */
+			{120, 0x100000017UL}, /* VM 4000000017: Xfrac half computed */
+			{128, 0x100000000UL}, {136, 0x100000020UL}, {144, 0x400000004UL},
+			{152, 0x100000000UL}, {160, 0x190UL}, {168, 0x190UL},
+			{176, 0xffffffffffffffffUL}, {184, 0x6400000000UL},
+			{192, 0x300000004UL}, {200, 0x100000002UL}, {208, 0x10000000UL},
+			{216, 0x3000000UL}, {224, 0x100000000UL}, {232, 0x4d020000000000UL},
+			{248, 0x100000000UL},
+		};
+		for (int i = 0; i < 32; i++) {
+			unsigned long w = 0;
+			for (size_t j = 0; j < sizeof want / sizeof want[0]; j++)
+				if (want[j].off == 8 * i)
+					w = want[j].val;
+			char what[32];
+			snprintf(what, sizeof what, "S2 cfg word +%d", 8 * i);
+			ckl(what, (long)cfg[i], (long)w);
+		}
+		ckl("S2 rtc_type@+96", ((const int *)_system_configuration)[96 / 4], 2);
+		ckl("S2 Xint@+116", ((const int *)_system_configuration)[116 / 4], 1);
+		ckl("S2 Xfrac@+120", ((const int *)_system_configuration)[120 / 4], 1);
+		ckl("S2 _system_TB_config[1]", (long)_system_TB_config[1], 0x6b18ff7eL);
+		/* TB[0] is the runtime realtime-monotonic offset: nonzero only
+		 * (by-design delta 3; the VM value is machine-specific). */
+		ckl("S2 _system_TB_config[0] nonzero", _system_TB_config[0] != 0, 1);
 	}
 
 	/* S3: read_sysconfig kernel call, benign shapes first */
@@ -84,6 +169,8 @@ int main(void)
 		static char buf[256];
 		errno = 0;
 		long r = read_sysconfig(0, 0, 0, 0);
+		const long r1 = r;
+		const int e1 = errno;
 		printf("OBS S3 read_sysconfig(0,0,0,0) = %ld errno=%d\n", r, errno);
 		memset(buf, 0, sizeof buf);
 		errno = 0;
@@ -92,13 +179,41 @@ int main(void)
 		       r, errno, (unsigned char)buf[0], (unsigned char)buf[1], (unsigned char)buf[2],
 		       (unsigned char)buf[3], (unsigned char)buf[4], (unsigned char)buf[5],
 		       (unsigned char)buf[6], (unsigned char)buf[7]);
+		/* The VM record: (0,0,0,0) -> r=22 with errno untouched;
+		 * (buf,256,0,0) -> r=0 with the buffer untouched. */
+		ckl("S3 read_sysconfig(0,0,0,0) r", r1, 22);
+		ckl("S3 read_sysconfig(0,0,0,0) errno", e1, 0);
+		ckl("S3 read_sysconfig(buf,256,0,0) r", r, 0);
+		ckl("S3 read_sysconfig(buf,256,0,0) errno", errno, 0);
+		for (size_t i = 0; i < sizeof buf; i++)
+			if ((unsigned char)buf[i]) {
+				printf("FAIL S3 read_sysconfig(buf,...) touched the buffer (byte %zu = %02x)\n",
+				       i, (unsigned char)buf[i]);
+				fails++;
+				break;
+			}
 	}
 
 	/* S4: sysconfig kernel call, commands 0..15 */
-	for (long cmd = 0; cmd <= 15; cmd++) {
-		errno = 0;
-		long r = sysconfig(cmd, 0, 0, 0);
-		printf("OBS S4 sysconfig(%ld,0,0,0) = %ld errno=%d\n", cmd, r, errno);
+	{
+		/* The VM record: cmds 8/11/14 return 0; the observed commands
+		 * fail with the AIX errnos below. errno is asserted for every
+		 * command (the probe zeroes it first and successful AIX kernel
+		 * calls never set it). */
+		static const long want_r[] = { -1, -1, -1, -1, -1, -1, -1, -1,
+					       0, -1, -1, 0, -1, -1, 0, -1 };
+		static const int want_e[] = { 22, 2, 2, 14, 22, 22, 19, 14,
+					      0, 22, 22, 0, 28, 14, 0, 28 };
+		for (long cmd = 0; cmd <= 15; cmd++) {
+			errno = 0;
+			long r = sysconfig(cmd, 0, 0, 0);
+			printf("OBS S4 sysconfig(%ld,0,0,0) = %ld errno=%d\n", cmd, r, errno);
+			char what[32];
+			snprintf(what, sizeof what, "S4 sysconfig(%ld) r", cmd);
+			ckl(what, r, want_r[cmd]);
+			snprintf(what, sizeof what, "S4 sysconfig(%ld) errno", cmd);
+			ckl(what, errno, want_e[cmd]);
+		}
 	}
 
 	/* S5: public sysconf */
@@ -112,9 +227,19 @@ int main(void)
 			errno = 0;
 			long v = sysconf(sc[i].name);
 			printf("OBS S5 sysconf(%s=%d) = %ld errno=%d\n", sc[i].label, sc[i].name, v, errno);
+			if (sc[i].name == _SC_CLK_TCK)
+				ckl("S5 CLK_TCK", v, 100);
+			else if (sc[i].name == _SC_PAGESIZE)
+				ckl("S5 PAGESIZE", v, 4096);
+			/* _SC_NPROCESSORS_CONF/ONLN: host-derived, deferred by
+			 * ruling (by-design delta 4) -- printed, not asserted. */
 		}
 	}
 
 	printf("ksysinfo: done\n");
-	return 0;
+	if (fails)
+		printf("ksysinfo: FAIL (%d)\n", fails);
+	else
+		printf("ksysinfo: PASS\n");
+	return fails ? 1 : 0;
 }

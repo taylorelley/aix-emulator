@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # aixemu checks: run IBM's 64-bit AIX programs (from the user's own AIX
 # system, in private/; see vm/fetch-ref.sh) and an aixkit-built program on
-# Linux. Skips when the private files are absent.
+# Linux, plus the M4 probes (tests/aixemu/progs/, assertion form: each
+# asserts the AIX record and exits 0 when every check holds). Skips when
+# the private files are absent.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 E="$root/aixemu/aixemu"
@@ -28,4 +30,37 @@ if [[ -x "$bin/make" && -f "$root/private/aixroot/usr/ccs/lib/aix.mk" ]]; then
   printf 'out: in\n\ttr a-z A-Z < in > out\n' > "$work/Makefile"; echo hi > "$work/in"
   check "make" "HI" bash -c "cd '$work' && '$E' '$bin/make' -s >/dev/null && cat out"
 fi
+
+# M4 probes, wired in assertion form (M4 task 7). Each probe asserts the
+# AIX record (docs/abi/aixemu.md, docs/abi/aixlibc.md) and its exit code
+# reflects pass/fail; the checks below compare the probe's final line with
+# the exit status. The probe's stdout stays in $work/<probe>.log for the
+# failure diff. The four open-libc probes need build/libc (built by
+# libc/build.sh / tests/libc/run.sh); klbc is the IBM-libc-guest loader-
+# block probe: it needs the runtime fixtures staged at /tmp/aixkit-runtime,
+# where the shlib runtime test expects them (its header documents this).
+progs="$root/tests/aixemu/progs"
+cc="$root/build/aixkit/bin/aix-cc"
+"$cc" -O1 "$progs/ksigctx.c" -Wl,-bI:"$progs/ksigctx.imp" -o "$work/ksigctx"
+"$cc" -O1 -Wall "$progs/ksigpub.c" -o "$work/ksigpub"
+"$cc" -O1 "$progs/ksysinfo.c" -Wl,-bI:"$progs/ksysinfo.imp" -o "$work/ksysinfo"
+"$cc" -O1 -Wall "$progs/kusers.c" -o "$work/kusers"
+"$cc" -O1 -Wall "$progs/klbc.c" -o "$work/klbc"
+runprobe() { # name expected-last-line AIXEMU_LIB timeout -- name's first word is the binary
+  local name=$1 last=$2 libs=$3 t=$4 prog=${1%% *}
+  check "$name" "$last"$'\n'"rc=0" bash -c \
+    "AIXEMU_LIB='$libs' timeout '$t' '$E' '$work/$prog' >'$work/$prog.log' 2>/dev/null; rc=\$?; tail -1 '$work/$prog.log' 2>/dev/null; echo rc=\$rc"
+}
+if [[ -d "$root/build/libc" ]]; then
+  runprobe "ksigctx (M4 signal delivery)" "ksigctx: done" "$root/build/libc" 120
+  runprobe "ksigpub (M4 public sigaction)" "ksigpub: done (0 phase failures)" "$root/build/libc" 60
+  runprobe "ksysinfo (M4 sysconfig/uname)" "ksysinfo: PASS" "$root/build/libc" 60
+  runprobe "kusers (M4 users/groups)" "kusers: PASS" "$root/build/libc" 60
+else
+  echo "SKIP M4 open-libc probes (no build/libc; run libc/build.sh or tests/libc/run.sh first)"
+fi
+"$root/tests/runtime/build.sh" >/dev/null 2>&1
+mkdir -p /tmp/aixkit-runtime
+cp "$root/build/runtime/libgreet.a" "$root/build/runtime/libplug.a" /tmp/aixkit-runtime/
+runprobe "klbc (M4 loader-block load())" "klbc: done" "$root/private/vm-ref:$root/build/runtime" 120
 exit $fail

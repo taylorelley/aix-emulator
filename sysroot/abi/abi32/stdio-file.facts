@@ -1,0 +1,24 @@
+# 32-bit stdio-file ABI facts -- M5 task 0 measurement pass.
+# Measured on the AIX 7.2 TL4 SP2 reference headers (private/sysroot, the VM's
+# /usr/include -- diff-verified) with:
+#   python3 tools/abicheck.py sysroot/abi/abi32/stdio-file.spec -m32 --sysroot private/sysroot
+# MISSING = type/member does not exist at 32-bit (a fact in itself); see docs/abi/abi32.md.
+sizeof FILE = 32
+offsetof FILE _ptr = 0
+offsetof FILE _cnt = 4
+offsetof FILE _base = 8
+offsetof FILE _bufendp = 12
+offsetof FILE _flag = 16
+offsetof FILE _file = 18
+offsetof FILE __stdioid = 20
+offsetof FILE __newbase = 24
+offsetof FILE _lock = 28
+value _IOREAD = 1
+value _IOWRT = 2
+value _IOMYBUF = 8
+value _IOEOF = 16
+value _IOERR = 32
+value _IORW = 128
+value _IONOFD = 256
+value _IOUNGETC = 512
+value _IOCLOSE = 1024

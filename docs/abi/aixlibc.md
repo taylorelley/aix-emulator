@@ -180,7 +180,9 @@ oracle. Contracts:
 
 As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
 `_system_TB_config[0]`) × `Xint` / `Xfrac` (`_system_configuration` +116,
-+120); `CLOCK_MONOTONIC` the same without the offset.
++120); `CLOCK_MONOTONIC` the same without the offset. `_system_TB_config`
+holds 64-bit elements, big-endian in memory (measured on the VM, M5 task 0:
+`docs/abi/abi32.md`).
 
 ## Kernel threads (verified on AIX 7.2 TL4 SP2 with probes in tests/aixemu/progs)
 

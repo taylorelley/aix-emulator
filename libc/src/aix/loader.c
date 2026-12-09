@@ -174,8 +174,12 @@ static unsigned char *map_file(const char *path, unsigned long *size)
 {
 	int fd = __k_kopen(path, K_OPEN_RDONLY, 0);
 	if (fd < 0) {
-		if (!errno)
-			errno = EACCES;
+		/* oracle (obs 9/10): a missing file is ENOENT; anything
+		 * else that stops the load -- a directory (AIX open fails
+		 * ENODEV there), a permission problem -- is the non-archive
+		 * answer EACCES (kloader-dl observed dlopen("/tmp")=13 on
+		 * both libcs) */
+		errno = errno == ENOENT ? ENOENT : EACCES;
 		return 0;
 	}
 	unsigned long sz;
@@ -190,7 +194,10 @@ static unsigned char *map_file(const char *path, unsigned long *size)
 	void *p = __k_mmap(0, len, K_PROT_READ, K_MAP_PRIVATE, fd, 0);
 	__k_close(fd);
 	if (!p || p == (void *)-1) {
-		if (!errno)
+		/* AIX open/seek a directory fine; its mmap fails ENODEV --
+		 * the oracle's non-archive answer is EACCES (obs 10). ENOMEM
+		 * is real resource exhaustion: pass it through. */
+		if (errno != ENOMEM)
 			errno = EACCES;
 		return 0;
 	}

@@ -12,10 +12,12 @@ open headers must encode (`sysroot/include-aix/bits/alltypes.h.in` is a
   magic 0x01DF) against the AIX 7.2 TL4 SP2 reference headers. The reference
   tree is the VM's `/usr/include`: 16 headers covering every spec were
   cksum+size-compared against the VM and are byte-identical.
-- Machine-checkable form: `sysroot/abi/abi32/{core,alltypes,stdio-file,stat,setjmp}.spec`
+- Machine-checkable form: `sysroot/abi/abi32/{core,alltypes,stdio-file,stat,setjmp,locale,sigvec}.spec`
   with the measured `.facts` (MISSING = the type/member does not exist at
   32-bit; same set as 64-bit: cnd_t, double_t, float_t, __isoc_va_list, mtx_t,
-  register_t, regoff_t).
+  register_t, regoff_t). `locale.spec`/`sigvec.spec` (M5 task 3 measurements,
+  formalized in task 6): `_LC_ctype_t` 80 B / `_LC_charmap_t` 108 B,
+  `struct sigvec` 12 B — the layouts `libc/src/aix/{locale,compat}.c` mirror.
 - Runtime gate: `tests/aixemu/progs/k32abi.c` (+ `.imp`), built three ways
   (kit 32-bit, reference-header 32-bit, kit 64-bit), linked on the VM with
   IBM `ld` + `/usr/lib/crt0.o` + `-lc -lpthreads`, and run there. All three
@@ -193,3 +195,11 @@ k32abi's OBS H lines, kit 32-bit build vs measured truth:
 `wchar_t`/opaque sizes above; `bits/setjmp.h` needs a 32-bit jmp_buf
 (the survey's two 32-bit-only header failures); stdio's `_iob` stride follows
 the FILE fix.
+
+The 32-bit target shipped (M5, branch `32bit`): the measured layouts above
+are encoded in the width-conditional open headers, `libc.a(shr.o)` builds
+from them, and aixemu runs 32-bit guests. The VM-native proof and its
+outcome (including the measured `main`-argc fidelity gap that keeps IBM's
+`/usr/bin/{echo,head,cat}` from working correctly under our libc on real
+AIX) are in `docs/abi/aixlibc.md` § Native proof and `docs/HANDOFF.md`
+TODO 6.

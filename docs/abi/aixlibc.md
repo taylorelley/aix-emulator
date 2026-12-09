@@ -472,3 +472,156 @@ Still open:
   module exports them as `UA` (the real AIX list carries `RW`); the `UA`
   re-export resolves on the real loader (the VM threads run passed), but
   the class difference is otherwise not characterised.
+
+## 32-bit `libc.a(shr.o)` (M5, branch `32bit`)
+
+Built by `libc/build.sh --target=powerpc-ibm-aix` (musl 1.2.6 `arch/powerpc`
++ the 32-bit arch layer `libc/arch/aix32/` + `libc/src/aix/` width-conditional
+glue), 827 files, 0 failures, `-m32 -mcpu=604` (the pre-isel Book-A baseline
+— see `docs/abi/aixemu.md` § 32-bit guests; the ABI/names/classes are
+unaffected by the codegen baseline). The kernel boundary is the same as
+64-bit: `/unix` imports via `libc/unix.imp32` (667 names; the survey measured
+662/669 present in the 32-bit `/unix` surface), `syscall3264` keyword, no
+platform forks in `libc/`.
+
+### Export surface: 3394 names
+
+`build/libc32/exports` = **3341** names (the VM's `shr.o` export surface —
+`sysroot/libs/libc.a/shr.o.exports`, names+classes measured from the VM) +
+**45** private `__aixlibc_*` (our libpthreads re-export surface, as at
+64-bit) + **8** plain string names AIX does not export
+(`strcmp`/`strcpy`/`memcpy`/`strcat`/`memmove`/`strncpy`/`strncat`/`bcopy`,
+class `DS` — clang's `powerpc-ibm-aix` emits plain calls for explicit uses;
+M5 task 5 pieces 3+4; at 64-bit the static member `string_64.o` fills the
+same gap instead — see `docs/abi/crt0-32.md`). Stub discipline unchanged:
+1688 ENOSYS functions + 185 empty data objects, each *(assumed)*-marked
+(the TODO #4 pattern). The 32-bit-only legacy `NC*`/`NL*`/`wstr*` names and
+the 64-bit-only names are handled by the measured set comparison (task 3).
+
+### Width-conditional code (64-bit path verbatim)
+
+- `libc/src/aix/start.c`: the errno-relative exec-context reads
+  (`exec_argv`, `__aix_term_modules`) are 64-bit layout facts (errno is 8
+  bytes at ctx+272 there; 4 bytes at 32-bit) — reading them at 32-bit
+  returned layout-dependent garbage and crashed the argv scan / exit path
+  (measured: the task-3 VM-gate segfault class). At 32-bit: `exec_argv`
+  returns 0 (`__progname` stays "" *(assumed)*), module terminators are
+  skipped (C++ static destructors at exit = M5 follow-up; the gate programs
+  are C). A later task can capture argv from `__mod_init`'s registers.
+- `libc/src/aix/stdio.c`: the AIX FILE façade over musl streams. 32-bit
+  AIX FILE is 32 bytes with a different field order (`abi32/stdio-file.facts`)
+  and no unused field, so the musl stream behind an AIX FILE lives in a side
+  table (`iom_*`, IOMAX 256 *(assumed)* sufficient) populated for `_iob` at
+  start-up and for heap FILEs by wrap()/fclose.
+- `libc/src/aix/locale.c`: `_LC_ctype_t` 80 bytes / `_LC_charmap_t` 108
+  bytes at 32-bit (`abi32/locale.facts`; 64-bit: 144/160 — do NOT transfer);
+  wchar_t is 2 bytes, so the case tables are wchar_t-wide. Class bits
+  width-invariant.
+- `libc/src/aix/compat.c`: `struct sigvec` 12 bytes at 32-bit
+  (`abi32/sigvec.facts`; 64-bit: 16).
+- `libc/src/time/clock_gettime.c`: 32-bit TB path (mftbu loop + TB pair
+  read, decomposition arithmetic) — *(assumed)*: compiles and is
+  mathematically exact but never measured against AIX 32-bit.
+- `libc/src/aix/setjmp.c`: the AIX `__setjmp` stub table + `sj_entry` asm
+  are **64-bit-only** (the `std`/`stfd`/`ld`/`lfd` encodings are in the
+  32-bit object): 32-bit setjmp/longjmp through IBM's static stubs is
+  untested and likely broken. musl's own C setjmp is separate; no gate
+  program exercises the AIX stub path at 32-bit. Follow-up.
+
+### Toolchain notes (measured)
+
+- **binutils' objcopy corrupts XCOFF32** (2.47; even a plain copy — measured;
+  llvm-readobj/binutils objdump reject the result). The 32-bit millicode
+  rename loop is therefore skipped; libc's internal `.___memmove`/`.___bzero`
+  resolve via the XO millicode imports instead — the same way IBM's own
+  shr.o uses them. The 64-bit objcopy path is unaffected.
+- **32-bit libgcc builtins**: shr.o carries the four di3 builtins
+  (`.divdi3`/`.moddi3`/`.udivdi3`/`.udivmoddi4`) internally; the kit's
+  `libgcc.a` is 64-bit-only, so a 32-bit *program* referencing them (heavy
+  64-bit arithmetic) would fail to link. Proper fix: a 32-bit compiler-rt
+  build (follow-up).
+- **GNU ld's XCOFF32 disassembly of linked SREs decodes in the wrong
+  instruction mode** (prints `cax/cal/rlinm/cmpli` — a disassembler
+  artifact, NOT the crash cause and not a codegen problem; pre-link objects
+  decode as clean 32-bit ISA 2.0x). Do not chase it again.
+
+### Native proof on the VM (AIX 7.2 TL4 SP2, M5 task 6)
+
+Setup: stage `build/libc32/libc.a` (`shr.o`) into a VM directory and set
+`LIBPATH` to it (`vm/remote.sh`; the directory persists between calls —
+`vm/remote.sh` no longer wipes, task 5).
+
+**Discriminator (strict — proves OUR shr.o resolved, not IBM's):** probe
+`tests/aixemu/progs/k32priv.c` imports `__aixlibc_pthread_self`/
+`__aixlibc_pthread_equal` — private symbols ONLY the open shr.o exports.
+
+- Control (default blibpath `/usr/lib:/lib/`): load FAILS —
+  `0509-136 Symbol __aixlibc_pthread_equal ... is not exported from
+  dependent module /usr/lib/libc.a(shr.o)`. Proves the probe really imports
+  the private symbols AND that IBM's shr.o exports none of them.
+- Under `LIBPATH=<our dir>`: LOADS and RUNS — `P1 __aixlibc_pthread_self:
+  <ktid>`, `P2 __aixlibc_pthread_equal(self,self): 1`, `k32priv: done`,
+  exit 0. The native run resolved against OUR shr.o. (Same binary under
+  aixemu32: also passes — `exec32.sh`.)
+
+**IBM's `/usr/bin/{echo,head,cat}` (32-bit XCOFF, 0x01DF) under that
+LIBPATH** (READ-ONLY invocations; baseline = IBM's shr.o via the default
+path):
+
+| tool | baseline (IBM shr.o) | under our shr.o (LIBPATH) |
+|---|---|---|
+| `echo hello` | `hello` | runs (rc 0, NO SIGSEGV) but prints only `\n` — arguments dropped |
+| `head -n 2 f` | `l1`/`l2` | runs (rc 0) but reads STDIN (`kread(0)`=0 EOF) instead of `f`; no output |
+| `cat f` | `l1`/`l2`/`l3` | runs (rc 0) but never opens `f` (`truss`: catopen ENOENT ×4 on C/C.UTF-8 paths, `fstatx(1)`, `close(1)`, `_exit(0)`) |
+
+`truss` on echo: baseline `kwrite(1, "hello\n", 6)`; ours a single
+`kwritev(1, ..., 1)` = 1 byte. **Conclusion:** task 5's emulator-only
+SIGSEGV does NOT reproduce natively (ruling 1's prediction: real POWER runs
+IBM code — the SIGSEGV is an aixemu32/libc-fidelity limit, not a native
+one); our shr.o loads and runs natively; but the tools' output is wrong —
+a real fidelity gap in the open 32-bit libc (fix-round candidate; itemized
+below). The milestone goal "32-bit IBM tools work under LIBPATH on the VM"
+is therefore NOT achieved natively (see `docs/HANDOFF.md` TODO 6).
+
+**Root cause of the wrong output (measured): `main`'s `argc` is garbage
+under IBM's 32-bit crt0 + our shr.o.**
+
+- Probe `k32px` (IBM crt0, our shr.o via LIBPATH): `p_xargc` = 4 correct,
+  `argv`/`envp` correct — only `main`'s `argc` parameter = -249267544.
+- The garbage value = 0xF1247AA8 = the runtime address of our `__setjmp`
+  data symbol (module data base 0xF1247100 + shr.o offset 0x9a8 — verified
+  via `nm` offsets + an address-dump probe).
+- Our `__aix_setjmp_init` — the LAST init call in `start()` — returns with
+  **r3 = &__setjmp** (pre-link object disassembly: `lwz r3,0(r2)` loads
+  TOC[0] = &__setjmp and uses it as the store base, never reloaded before
+  `blr`); our module's **TOC[0] = &__setjmp**.
+- Probe `k32regs`: at `main` entry `r14` = 4 (the argc carrier) INTACT in
+  both runs, r2/r15/r16 identical — so argc is not register-passed to
+  `main`; the corruption is in crt0's path from its saved state to
+  `main`'s argc parameter, which passes through state our shr.o leaves
+  (r3 = &__setjmp / TOC[0]).
+- Boundary conditions: IBM crt0 + IBM shr.o → correct; our crt0 + our
+  shr.o → correct (task-3 VM gate: a 32-bit program prints its argc and
+  exits 0). The gap is specifically our 32-bit `__mod_init`/`start` exit
+  state vis-à-vis IBM's crt0.
+- IBM crt0's exact register/TOC contract is black-box (clean room — no
+  disassembly of IBM code). Fix-round experiment: call IBM's `__mod_init`
+  descriptor from a probe, read r2/r3/r14-r16 after return (the inline-asm
+  form `mr %0, 2` works; `bl` to an external symbol crashes clang 19's
+  assembler), and align our 32-bit `__mod_init`/`start` exit state.
+
+**Secondary gap — `catopen` finds no catalog.** musl's `catopen` (oflag≠0)
+takes `%L` from `nl_langinfo(_NL_LOCALE_NAME(LC_MESSAGES))`; measured on
+the VM under our shr.o: it returns **"C"** even after `setlocale(LC_ALL,
+"")` = `en_US` (our setlocale does not propagate the locale name into
+musl's `loc->cat[]`), and musl hardcodes `%c` = "UTF-8" — so catopen
+searches `C/cat.cat`, `C.UTF-8/...` (measured: 4 ENOENT opens) and returns
+-1, while IBM's finds `en_US/cat.cat` (`access`=0). Whether catopen=-1
+alone breaks cat is masked by the argc gap above.
+
+**Emulator path (aixemu32)** — the same IBM binaries SIGSEGV there
+(`docs/abi/aixemu.md` § 32-bit execution status); task 5 piece 2's
+stat/dirent/sigset/pread64 fixes are emulator-path requirements and remain
+in place. The kit-built 32-bit echo/head/cat equivalents
+(`tests/aixemu/progs/tools32_*.c`) run to exit 0 under aixemu32
+(`exec32.sh`), exercising the same kernel-call path through our stack.

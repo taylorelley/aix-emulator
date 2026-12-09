@@ -51,8 +51,54 @@ void aixemu_set_l2a(u64 l, u64 *aset) { set_l2a(l, aset); }
 /* ---- handlers ---- */
 static u64 handler[65], hflags[65], hmask[65];
 
+/* AIX si_code for a hardware-fault signal. VM-observed values (fact report
+ * Area 1; AIX si_code namespace, sysroot/abi/macros.facts): SIGSEGV ->
+ * SEGV_MAPERR 50, SIGILL -> ILL_ILLOPC 30, SIGTRAP (trap instruction) -> 8.
+ * SIGBUS/SIGFPE have no VM-observed AIX code recorded here; pass the Linux
+ * code through. */
+static int fault_si_code(int a, int lcode)
+{
+	switch (a) {
+	case 11: return 50; /* SIGSEGV */
+	case 4:  return 30; /* SIGILL */
+	case 5:  return 8;  /* SIGTRAP */
+	}
+	return lcode;
+}
+
+/* Translate the Linux ppc64 signal frame into the guest AIX ucontext_t.
+ *
+ * Linux side (the walk confirmed in main.c on_fault): the pt_regs pointer is
+ * at (u8 *)uc + 168 + 56; within pt_regs the GPRs are regs[0..31],
+ * nip=regs[32], msr=regs[33], ctr=regs[35], lr=regs[36], xer=regs[37],
+ * ccr=regs[38], dar=regs[41].
+ *
+ * Guest side (AIX ucontext_t, 688 bytes; sysroot/include-aix/bits/signal.h
+ * struct __context64, measured in sysroot/abi/sigcontext.facts): uc_mcontext
+ * is at @48; within it gpr[32] @0, msr @256, iar @264, lr @272, ctr @280,
+ * cr @288 (u32), xer @292 (u32). Measured from the ucontext pointer:
+ * gpr[i] @48+8i, msr @304, iar @312, lr @320, ctr @328, cr @336, xer @340. */
+static void fill_ucontext(u64 *ctx, void *uc)
+{
+	if (!uc)
+		return;
+	u64 *regs = *(u64 **)((u8 *)uc + 168 + 56);
+	if (!regs)
+		return;
+	for (int i = 0; i < 32; i++)
+		ctx[6 + i] = regs[i]; /* gpr[0..31] @48+8i */
+	ctx[38] = regs[33];          /* msr @304 */
+	ctx[39] = regs[32];          /* iar @312 (nip) */
+	ctx[40] = regs[36];          /* lr  @320 */
+	ctx[41] = regs[35];          /* ctr @328 */
+	u32 *w = (u32 *)ctx;
+	w[84] = (u32)regs[38];       /* cr  @336 */
+	w[85] = (u32)regs[37];       /* xer @340 */
+}
+
 /* Deliver a Linux signal to the AIX handler: AIX siginfo_t (64 bytes:
- * si_signo 0, si_errno 4, si_code 8, si_pid 12, si_uid 16, si_status 20). */
+ * si_signo 0, si_errno 4, si_code 8, si_pid 12, si_uid 16, si_status 20,
+ * si_addr 24). */
 static void on_signal(int lsig, void *linfo, void *uc)
 {
 	int a = l2a(lsig);
@@ -61,15 +107,30 @@ static void on_signal(int lsig, void *linfo, void *uc)
 		return;
 	i32 si[16] = {0};
 	i32 *li = linfo;
+	/* Hardware-fault signals (AIX SIGILL 4, SIGTRAP 5, SIGFPE 8, SIGBUS 10,
+	 * SIGSEGV 11) carry a fault address and an AIX si_code. */
+	int fault = a == 4 || a == 5 || a == 8 || a == 10 || a == 11;
 	si[0] = a;
-	si[1] = li[1];
-	si[2] = li[2];
-	si[3] = li[4]; /* pid */
-	si[4] = li[5]; /* uid */
-	si[5] = li[6]; /* status (SIGCHLD) */
-	if (lsig == 17 && (li[2] == 2 || li[2] == 3)) /* CLD_KILLED/DUMPED: map signal */
-		si[5] = l2a(li[6]);
+	si[1] = li[1]; /* si_errno */
+	if (fault) {
+		si[2] = fault_si_code(a, li[2]);
+		/* The fault address (Linux _addr, a 64-bit word at linfo+16) goes
+		 * to si_addr @24. It must NOT leak into the si_pid/si_uid slots
+		 * (offsets 12/16) the way the old blind copy did. */
+		u64 addr = *(u64 *)((char *)linfo + 16);
+		si[6] = (i32)(addr >> 32); /* si_addr high half @24 (big-endian) */
+		si[7] = (i32)addr;         /* si_addr low half  @28 */
+	} else {
+		si[2] = li[2]; /* si_code */
+		si[3] = li[4]; /* pid */
+		si[4] = li[5]; /* uid */
+		si[5] = li[6]; /* status (SIGCHLD) */
+		if (lsig == 17 && (li[2] == 2 || li[2] == 3)) /* CLD_KILLED/DUMPED: map signal */
+			si[5] = l2a(li[6]);
+	}
 	u64 ctx[128] = {0};
+	if (fault)
+		fill_ucontext(ctx, uc); /* the ucontext describes the fault frame */
 	if (hflags[a] & 2) /* SA_RESETHAND */
 		handler[a] = 0;
 	((void (*)(long, long, long))h)(a, (long)si, (long)ctx);

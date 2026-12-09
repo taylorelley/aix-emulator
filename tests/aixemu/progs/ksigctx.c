@@ -22,6 +22,10 @@
  *  P7  default action, untouched: a child forked before any sigaction is
  *      installed faults without ever calling sigaction -- under aixemu that
  *      is the loader's report-and-die path, on AIX a plain signal death.
+ *  P8  default action, ASSERTED (this task's regression test): a second
+ *      child forked before any sigaction is installed faults; the parent
+ *      checks WIFSIGNALED + WTERMSIG=SIGSEGV and the probe's exit code
+ *      reflects pass/fail (P7 only observes the same scenario).
  *
  * Interface facts used (docs/abi/aixemu.md, docs/abi/aixlibc.md,
  * sysroot/abi/sigcontext.facts, sysroot/abi/macros.facts):
@@ -182,6 +186,17 @@ int main(void)
 	 * end (P7 section). */
 	pid_t p7_pid = fork();
 	if (p7_pid == 0) {
+		fault_load((unsigned long *)0xdead0000);
+		_exit(0); /* unreachable if the fault kills */
+	}
+
+	/* P8 setup: a second child forked before any handler is installed, so
+	 * its SIGSEGV takes the platform default action. The P8 phase ASSERTS
+	 * that death is a real signal death (WIFSIGNALED + WTERMSIG=SIGSEGV);
+	 * the probe's exit code reflects it. */
+	pid_t p8_pid = fork();
+	int p8_ok = 0;
+	if (p8_pid == 0) {
 		fault_load((unsigned long *)0xdead0000);
 		_exit(0); /* unreachable if the fault kills */
 	}
@@ -385,6 +400,19 @@ int main(void)
 		       WIFEXITED(st), WIFSIGNALED(st), WTERMSIG(st), WEXITSTATUS(st));
 	}
 
+	/* P8: assert the default action is a real signal death (WIFSIGNALED +
+	 * WTERMSIG=SIGSEGV), not an exit status. The probe's exit code reflects
+	 * this. */
+	if (p8_pid < 0) {
+		printf("OBS P8 fork failed errno=%d\n", errno);
+	} else {
+		int st = 0;
+		waitpid(p8_pid, &st, 0);
+		p8_ok = WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV_;
+		printf("OBS P8 child (no handler) raw wait status=%x (0x%x) WIFSIGNALED=%d WTERMSIG=%d -> %s\n",
+		       st, st, WIFSIGNALED(st), WTERMSIG(st), p8_ok ? "PASS" : "FAIL");
+	}
+
 	printf("ksigctx: done\n");
-	return 0;
+	return p8_ok ? 0 : 1;
 }

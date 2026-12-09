@@ -158,6 +158,44 @@ static long k_kioctl(long fd, long cmd, long arg, long ext)
 	}
 }
 
+/* sysconfig / read_sysconfig: black-box shapes observed on the AIX 7.2 VM
+ * (M4 ksysinfo record, Area 2). The VM record is the spec: commands 8, 11
+ * and 14 succeed; the other observed commands fail with the listed AIX
+ * errnos; read_sysconfig answers 22 for the all-null shape and 0 (buffer
+ * untouched) for a buffer shape -- IBM libc's init calls
+ * read_sysconfig(ptr, 14, 24, 0), which the buffer shape covers. Anything
+ * unobserved answers -1/ENOSYS *(assumed)*. */
+static long k_sysconfig(long cmd, long a1, long a2, long a3)
+{
+	(void)a1, (void)a2, (void)a3;
+	static const int errnos[] = { /* VM: cmds 0..15 with null arguments */
+		[0] = 22, [1] = 2,  [2] = 2,  [3] = 14, [4] = 22, [5] = 22,
+		[6] = 19, [7] = 14,                    /* 8, 11, 14 -> 0 */
+		[9] = 22, [10] = 22, [12] = 28, [13] = 14, [15] = 28,
+	};
+	if (cmd == 8 || cmd == 11 || cmd == 14)
+		return 0;
+	if ((u64)cmd < sizeof errnos / sizeof errnos[0] && errnos[cmd]) {
+		set_errno(errnos[cmd]);
+		return -1;
+	}
+	set_errno(109); /* ENOSYS: unobserved command *(assumed)* */
+	return -1;
+}
+
+static long k_read_sysconfig(long buf, long n, long cmd, long arg)
+{
+	(void)n, (void)cmd, (void)arg;
+	if (!buf && !n && !cmd && !arg)
+		return 22; /* VM: (0,0,0,0) -> 22; errno untouched (AIX never
+			    * clears errno on success, and the VM showed 0) */
+	if (buf)
+		return 0; /* VM: (buf,256,0,0) -> 0, buffer untouched; the
+			   * observed buffer shape wrote nothing, so we do too */
+	set_errno(109); /* ENOSYS: unobserved shape *(assumed)* */
+	return -1;
+}
+
 struct kimpl {
 	const char *name;
 	void *fn;
@@ -187,6 +225,7 @@ static const struct kimpl kimpls[] = {
 	{"socketpair", k_socketpair}, {"setuidx", k_setuidx}, {"setgidx", k_setgidx}, {"getgroups", k_getgroups}, {"chmod", k_chmod}, {"fchmod", k_fchmod}, {"chown", k_chown}, {"lchown", k_lchown}, {"fchown", k_fchown}, {"kftruncate", k_kftruncate}, {"ftruncate", k_ftruncate}, {"truncate", k_truncate}, {"fsync", k_fsync}, {"fchdir", k_fchdir}, {"link", k_link}, {"symlink", k_symlink}, {"creat", k_creat},
 	{"shutdown", k_shutdown},
 	{"kwaitpid", k_kwaitpid}, {"kwaitpid64", k_kwaitpid}, {"execve", k_execve},
+	{"sysconfig", k_sysconfig}, {"read_sysconfig", k_read_sysconfig},
 };
 
 /* ---------------------------------------------------------------- stubs */
@@ -239,8 +278,7 @@ long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6,
 	if (!sfn[i]) {
 		/* Informational queries libc tolerates failing are reported only when
 		 * tracing; anything else once per name. */
-		static const char *const quiet[] = {"read_sysconfig", "vmgetinfo", "sys_parm", "sysconfig",
-						    "getdomainname", NULL};
+		static const char *const quiet[] = {"vmgetinfo", "sys_parm", "getdomainname", NULL};
 		int q = 0;
 		for (int k = 0; quiet[k]; k++)
 			q |= !strcmp(snames[i], quiet[k]);
@@ -430,21 +468,48 @@ static long usl_term_mods(long block)
 	return 0;
 }
 
+/* _system_configuration: the nonzero words observed on the AIX 7.2 VM (the
+ * M4 ksysinfo record; values verbatim from the VM dump). Static defaults per
+ * the plan ruling: which of these words IBM libc actually reads is not
+ * established, and AIX-shaped values beat zeros. The clock-derived fields
+ * are computed below and override the table. */
+static const struct { int off; u64 val; } syscfg_words[] = {
+	{0, 0x200010000UL}, {8, 0x30800000000040UL}, {16, 0x400000001UL},
+	{24, 0x800000008000UL}, {40, 0x8000000080UL}, {48, 0x8000000080UL},
+	{96, 0x200000000UL}, /* rtc_type@+96 = 2 (high half); same as computed */
+	{104, 0x3UL},
+	{112, 0xa0000007dUL}, /* Xint@+116 in the low half; computed below */
+	{120, 0x4000000017UL}, /* Xfrac@+120 in the high half; computed below */
+	{128, 0x100000000UL}, {136, 0x100000020UL}, {144, 0x400000004UL},
+	{152, 0x100000000UL}, {160, 0x190UL}, {168, 0x190UL},
+	{176, 0xffffffffffffffffUL}, {184, 0x6400000000UL}, {192, 0x300000004UL},
+	{200, 0x100000002UL}, {208, 0x10000000UL}, {216, 0x3000000UL},
+	{224, 0x100000000UL}, {232, 0x4d020000000000UL}, {248, 0x100000000UL},
+};
+
 /* Time: AIX libc reads the clock without a system call, as
  * (mftb + _system_TB_config.offset) * Xint / Xfrac nanoseconds, with
  * _system_configuration.rtc_type (+96) = 2 (time base), Xint at +116 and Xfrac
  * at +120. Under qemu-ppc64, mftb is the host monotonic clock in ns, so
- * Xint = Xfrac = 1 and the offset is realtime - monotonic. */
+ * Xint = Xfrac = 1 and the offset is realtime - monotonic. The rest of
+ * _system_configuration is the VM-observed static table above;
+ * _system_TB_config[1] is nonzero on the VM (0x6b18ff7e) -- what it encodes
+ * was not identified *(assumed)*, so the observed value is copied as a
+ * static nonzero of matching shape. */
 static void setup_clock(void)
 {
 	struct { i64 s, ns; } rt, mono;
 	lsys2(SYS_clock_gettime, 0, &rt);
 	lsys2(SYS_clock_gettime, 1, &mono);
 	u8 *cfg = (u8 *)data_for("_system_configuration");
-	*(i32 *)(cfg + 96) = 2;
-	*(i32 *)(cfg + 116) = 1;
-	*(i32 *)(cfg + 120) = 1;
-	*(i64 *)data_for("_system_TB_config") = (rt.s - mono.s) * 1000000000L + (rt.ns - mono.ns);
+	for (size_t i = 0; i < sizeof syscfg_words / sizeof syscfg_words[0]; i++)
+		*(u64 *)(cfg + syscfg_words[i].off) = syscfg_words[i].val;
+	*(i32 *)(cfg + 96) = 2;  /* rtc_type: time base */
+	*(i32 *)(cfg + 116) = 1; /* Xint: qemu-ppc64 mftb is already ns */
+	*(i32 *)(cfg + 120) = 1; /* Xfrac */
+	u64 *tb = (u64 *)data_for("_system_TB_config");
+	tb[0] = (u64)((rt.s - mono.s) * 1000000000L + (rt.ns - mono.ns));
+	tb[1] = 0x6b18ff7eUL; /* VM-observed nonzero; meaning *(assumed)* */
 }
 
 void kernel_start(long argc, char **argv, char **envp, u64 data_end)

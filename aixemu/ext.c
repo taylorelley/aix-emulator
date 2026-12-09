@@ -8,6 +8,7 @@ long kret(long r);
 long xpath(long path);
 void set_errno(int e);
 long dirfd_to_linux(long fd);
+const char *aixemu_nodename(void); /* fs.c: guest host name policy */
 
 struct kimpl {
 	const char *name;
@@ -24,7 +25,6 @@ struct kimpl {
 #define SYS_sched_yield_ 158
 #define SYS_times_ 43
 #define SYS_prlimit64_ 325
-#define SYS_gethostname_uname 122
 #define SYS_getpgid_ 132
 #define SYS_getsid_ 147
 #define SYS_rt_sigsuspend_ 178
@@ -155,13 +155,15 @@ static long k_setrlimit64(long res, long buf)
 	return kret(lsys4(SYS_prlimit64_, 0, l, v, 0));
 }
 
+/* Guest host name policy (fs.c aixemu_nodename): "aixemu" or
+ * AIXEMU_NODENAME -- never the Linux host's name, and consistent with
+ * uname()'s nodename. */
 static long k_gethostname(long buf, long n)
 {
-	char u[6][65];
-	lsys1(SYS_uname, u);
-	size_t l = strlen(u[1]);
+	const char *node = aixemu_nodename();
+	size_t l = strlen(node);
 	if ((size_t)n <= l) { set_errno(22); return -1; }
-	memcpy((void *)buf, u[1], l + 1);
+	memcpy((void *)buf, node, l + 1);
 	return 0;
 }
 

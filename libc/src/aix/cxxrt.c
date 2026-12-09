@@ -68,6 +68,13 @@
  * main; the two mechanisms do not overlap in practice (the host-side
  * one acts on programs that carry tables — which never call the hooks —
  * and the hooks act on IBM programs — which carry no table).
+ *
+ * The hooks are NOT idempotent: the scan keeps no per-table state, so a
+ * second __run_initial_ctors call re-runs the init entry (and likewise
+ * for the fini entry). IBM's registry walk guards re-entry per module,
+ * and IBM's __run_final_dtors only sets a "finalized" flag — a
+ * documented *(assumed)* divergence; callers in practice invoke each
+ * hook once, at startup/shutdown.
  */
 #include <stdint.h>
 #include "kernel.h"
@@ -92,6 +99,8 @@ static uint64_t be64(const void *p)
 static uintptr_t scan_end(void)
 {
 	uintptr_t end = (uintptr_t)__k_sbrk(0);
+	if (end == (uintptr_t)-1)
+		return 0;   /* sbrk failure: empty window — the no-table no-op */
 	return end > XCOFF_DATA_BASE ? end : 0;
 }
 

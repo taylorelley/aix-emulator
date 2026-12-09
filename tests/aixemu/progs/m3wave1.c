@@ -8,9 +8,9 @@
  * 8 (at, atq, atrm, cronadm, crontab, ipcs, ps, cron).
  *
  * Checks:
- * - rpmatch per POSIX (stdlib.h): a "y"-style response returns 1, a "n"-style
- *   response returns 0, anything else -1; case-insensitive. NULL and "" are
- *   uninterpretable (-1).
+ * - rpmatch per de-facto (glibc/AIX) first-character semantics: a "y"-style
+ *   response returns 1, a "n"-style response returns 0, anything else -1;
+ *   case-insensitive. NULL and "" are uninterpretable (-1).
  * - sys_nerr > 0 and sys_errlist is indexed by AIX errno value (macros.facts
  *   numbering: EINVAL 22, ECONNREFUSED 79, ...). sys_nerr is the highest
  *   valid index (EOVERFLOW 127), so every entry 1..sys_nerr is in range and
@@ -70,7 +70,7 @@ int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
 
-	/* ---- rpmatch: POSIX yes/no response parsing ---- */
+	/* ---- rpmatch: de-facto (glibc/AIX) yes/no response parsing ---- */
 	chk(rpmatch("yes") == 1, "rpmatch(\"yes\")==1");
 	chk(rpmatch("no") == 0, "rpmatch(\"no\")==0");
 	chk(rpmatch("Y") == 1, "rpmatch(\"Y\")==1");

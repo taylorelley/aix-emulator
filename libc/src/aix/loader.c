@@ -1026,7 +1026,9 @@ long __aix_loader_data_base(long handle)
  * handles (the core's slot+1, cast to void*); values need not match
  * IBM's -- programs treat handles opaquely. A new handle per dlopen call
  * (obs 3); after a dlclose a new dlopen may reuse the lowest free slot
- * *(assumed)* -- reuse-or-new was not observed.
+ * -- VERIFIED on the VM (kmodref probe under LIBPATH, AIX 7.2 TL4 SP2:
+ * dlopen-after-close reused the handle, matching IBM's observed reuse;
+ * docs/abi/aixlibc.md § Implementation status; m2-vm-results.md).
  *
  * Single-threaded contract (file header): the dlerror state is
  * unguarded; module-table mutations are __lock-guarded (ruling (d)).

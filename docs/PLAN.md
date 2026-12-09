@@ -291,7 +291,7 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
 
 ### Phase note: M2 — the loader API (dlopen/load family, 2026-12-09, branch `dlopen`)
 
-What shipped (branch `dlopen`, 14 commits over `libpthreads`; all gates
+What shipped (branch `dlopen`, 17 commits over `libpthreads`; all gates
 green under aixemu; VM-verified where noted):
 
 - **Mini-loader core** (`libc/src/aix/loader.c` + `loader.h`): aixlibc

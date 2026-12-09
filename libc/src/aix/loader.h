@@ -21,8 +21,10 @@
  *    (bad magic), or the file cannot be read.
  *  - EINVAL: bogus handle, or a structurally broken module.
  *  - Handles are slots in a private table; a closed slot may be reused
- *    by a later open *(assumed)* -- the oracle only pins "new handle per
- *    dlopen call" and EINVAL for bogus handles.
+ *    by a later open -- VERIFIED on the VM (kmodref probe under LIBPATH,
+ *    AIX 7.2 TL4 SP2: dlopen-after-close reused the handle; docs/abi/
+ *    aixlibc.md § Implementation status; m2-vm-results.md). The oracle
+ *    only pins "new handle per dlopen call" and EINVAL for bogus handles.
  */
 #ifndef AIXLIBC_LOADER_H
 #define AIXLIBC_LOADER_H
@@ -54,7 +56,9 @@ struct aix_loader_info {
 };
 int __aix_loader_info(long handle, char *buf);
 
-/* Run the module's fini entries *(assumed)*, unmap, free the slot.
+/* Run the module's fini entries (VERIFIED on the VM: kmodref probe
+ * under LIBPATH, AIX 7.2 TL4 SP2 -- dtor ran on the last close; see
+ * docs/abi/aixlibc.md § Implementation status), unmap, free the slot.
  * Returns 0, or -EINVAL (errno EINVAL) for a bogus handle. */
 int __aix_loader_close(long handle);
 

@@ -92,6 +92,18 @@ build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
 build k32fs   "$progs/k32fs.c"
 build k32sig  "$progs/k32sig.c"
 build k32sa   "$progs/k32sa.c"  -Wl,-bI:"$progs/k32sa.imp"
+# The descriptor-call / setjmp probes pin the 32-bit startup contracts the
+# M5 task-6 fix round established: k32stk proves the __mod_init descriptor
+# call writes NOTHING above the caller's stack pointer (the wrapper's LR
+# save lives in its frame -- a 32-byte frame with a 40(1) LR slot stored
+# into the caller's stack), k32mipres the r3-r5 argument preservation, and
+# k32sj/k32sjrt the AIX __setjmp stub path (operations 0/2 + longjmp
+# round-trips). k32px/k32regs/k32addr stay VM-only (they need IBM's crt0,
+# so the argc gap they measure cannot arise under this suite's own crt0).
+build k32stk    "$progs/k32stk.c"
+build k32mipres "$progs/k32mipres.c"
+build k32sj     "$progs/k32sj.c"
+build k32sjrt   "$progs/k32sjrt.c"
 # k32priv imports the __aixlibc_* private symbols that ONLY the open shr.o
 # exports: under the kit sysroot (and under the VM-native LIBPATH run -- the
 # M5 task-6 discriminator) a successful load proves the open libc resolved.
@@ -118,6 +130,10 @@ run k32kcall "k32kcall: done" 0
 run k32kload "k32kload: done" 0
 run k32sig   "k32sig: done"  0
 run k32sa    "k32sa: done"   0
+run k32stk    "k32stk: done"    0
+run k32mipres "k32mipres: done" 0
+run k32sj     "k32sj: done"     0
+run k32sjrt   "k32sjrt: done"   0
 run k32priv  "k32priv: done" 0
 run k32str    "k32str: done"  0
 run k32strdf  "k32str: done"  0

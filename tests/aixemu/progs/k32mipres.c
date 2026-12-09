@@ -12,9 +12,9 @@
  * after the descriptor call. (A separate inline `mr r3` after a void call is
  * not reliable: the compiler may insert register reloads before the read.)
  *
- * Build/run (host): see tests/aixemu/progs/exec32.sh's build/run pattern.
- * It is intentionally not added to exec32.sh's fixed check count; the VM
- * IBM-tool proof remains the end-to-end gate.
+ * Build/run (host): see tests/aixemu/progs/exec32.sh's build/run pattern
+ * (wired into its check list). The VM IBM-tool proof remains the
+ * end-to-end gate.
  */
 #include <stdio.h>
 

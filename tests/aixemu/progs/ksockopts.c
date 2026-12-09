@@ -135,7 +135,7 @@ int main(void)
 			{
 				int v = -12345;
 				unsigned rl = sizeof v;
-				int rr = getsockopt(tcp, SOL_SOCKET, opts[i].opt, &v, &rl);
+				int rr = k_getsockopt(tcp, SOL_SOCKET, opts[i].opt, &v, &rl);
 				e = errno;
 				printf("FACT %s raw-get-after-public-set: r=%d errno=%d len=%u val=%d\n",
 				       tag, rr, e, rl, v);

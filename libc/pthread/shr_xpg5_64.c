@@ -107,7 +107,11 @@ int pthread_attr_getdetachstate(const pthread_attr_t *a, int *d)
 
 /* crt0 hook chain (docs/abi/crt0-64.md): libpthreads init_64.o calls this
  * via __pth_init_routine. v1 records nothing — all state is set up lazily
- * at first pthread_create. (assumed; VM verification pending) */
+ * at first pthread_create. VERIFIED on the AIX VM (2026-12-09, probes
+ * kpth-fire + pth-hooks): the loader/crt0 fires __pth_init_routine at
+ * startup, unconditionally, with arguments observed; our __pth_init
+ * resolves and is called. IBM-internal __pth_init semantics remain unknown
+ * and unnecessary for v1 (empty body is fine). */
 void __pth_init(long ctx, long n_pthreads, int c, void *pd)
 { (void)ctx; (void)n_pthreads; (void)c; (void)pd; }
 

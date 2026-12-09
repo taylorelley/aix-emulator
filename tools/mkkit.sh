@@ -27,6 +27,22 @@ install -m 644 "$root/kit/share/powerpc64-ibm-aix.cfg" "$kit/share/aixkit/"
 install -m 644 "$root/kit/share/powerpc-ibm-aix.cfg" "$kit/share/aixkit/"
 cp -a "$root/build/sysroot" "$kit/sysroot"
 
+# 32-bit header tree. clang resolves <sysroot>/usr/include for BOTH widths --
+# there is no per-width include convention -- while the open sysroot stages the
+# two width-selected header trees side by side (usr/include 64-bit,
+# usr/include32 32-bit; tools/mkheaders.sh). A -maix32 build pointed at the
+# shared sysroot therefore compiles the GUEST against the 64-bit layouts
+# (struct stat 136 bytes with st_size at +132, sigset_t 32) while linking the
+# 32-bit libc, which libc/build.sh builds against include32 (struct stat 116
+# with st_size at +28, sigset_t 8) -- an ABI mismatch that corrupts every
+# layout-sensitive call. Give the 32-bit config its own sysroot view: its
+# usr/include is the 32-bit tree and its usr/lib is the kit's (both widths of
+# libc.a live there, as on AIX).
+mkdir -p "$kit/sysroot32/usr"
+cp -a "$root/build/sysroot/usr/include32" "$kit/sysroot32/usr/include"
+ln -s ../../sysroot/usr/lib "$kit/sysroot32/usr/lib"
+sed -i 's#^--sysroot=.*#--sysroot=<CFGDIR>/../../sysroot32#' "$kit/share/aixkit/powerpc-ibm-aix.cfg"
+
 # 32-bit libc into the kit sysroot. AIX keeps BOTH widths in one
 # /usr/lib/libc.a -- the VM's own archive carries shr.o (32-bit) and shr_64.o
 # (64-bit) side by side. The open sysroot's libc.a is 64-bit-only

@@ -55,8 +55,8 @@ on the AIX VM. No IBM code is reproduced. Measured layouts are in
 - `sys_siglist`: indexed by the AIX signal number (macros.facts: SIGHUP 1
   ... SIGVTALRM 34), sized to the headers' `_NSIG` (65); standard BSD-style
   strings *(assumed)*, fallback strings for undefined slots.
-- `rpmatch`: POSIX first-character semantics *(assumed)* — "y"/"Y" → 1,
-  "n"/"N" → 0, anything else (including NULL and "") → -1.
+- `rpmatch`: de-facto (glibc/AIX) first-character semantics *(assumed)* —
+  "y"/"Y" → 1, "n"/"N" → 0, anything else (including NULL and "") → -1.
 - `_B1_load`: undocumented internal (the batch/cron job loader imported by
   at/atq/atrm/cronadm/crontab/ipcs/ps/cron; no header declares it). TODO #4
   allows ENOSYS stubs: it returns -1 and sets `ENOSYS` *(assumed)*.

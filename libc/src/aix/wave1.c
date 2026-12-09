@@ -4,9 +4,10 @@
  * families that unblock 15 IBM 64-bit programs (usage analysis §3.2).
  *
  * Facts used here:
- * - rpmatch is POSIX (stdlib.h): a response beginning "y"/"Y" returns 1,
- *   "n"/"N" returns 0, anything else -1. *(assumed)*: first-character
- *   semantics (glibc's behaviour); AIX's exact acceptance set is unrecorded.
+ * - rpmatch is not POSIX (man-pages: STANDARDS None; HISTORY GNU,
+ *   FreeBSD, AIX): a response beginning "y"/"Y" returns 1, "n"/"N"
+ *   returns 0, anything else -1. *(assumed)*: de-facto (glibc/AIX)
+ *   first-character semantics; AIX's exact acceptance set is unrecorded.
  * - errno numbers are the AIX facts (sysroot/abi/macros.facts): EPERM 1 ...
  *   EOVERFLOW 127. The errno strings are the public AIX/BSD ones
  *   *(assumed)*: not recorded as facts yet; a VM probe can tighten them.
@@ -22,7 +23,7 @@
  */
 #include <errno.h>
 
-/* ---- rpmatch: POSIX yes/no response parsing ---- */
+/* ---- rpmatch: de-facto (glibc/AIX) yes/no response parsing ---- */
 int rpmatch(const char *s)
 {
 	if (!s)

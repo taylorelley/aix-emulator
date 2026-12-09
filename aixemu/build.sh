@@ -29,11 +29,14 @@ done
 "$ld" -static -e _start -Ttext-segment=0x40000000000 "${objs[@]}" -o "$out/aixemu-loader"
 
 # 32-bit loader (Linux ppc32 System V). Objects kept separate (o32/) so the
-# two widths do not collide. No -mabi/-mcpu: the guest runs on qemu-ppc's
-# default 32-bit CPU, and base PowerPC code is universally executable there.
+# two widths do not collide. -mcpu=604 mirrors the guest/libc pre-isel Book-A
+# baseline (libc/build.sh, kit/share/powerpc-ibm-aix.cfg): clang's default
+# powerpc-linux-gnu CPU may emit isel (ISA 2.06+), which qemu-ppc's 32-bit
+# CPUs (604/740/750) SIGILL on -- and a loader that SIGILLs takes the whole
+# 32-bit stack down with it. 604 is pre-isel and is qemu-ppc's default CPU.
 o32="$out/o32"
 mkdir -p "$o32"
-cflags32=(--target=powerpc-linux-gnu "${base[@]}" "${warn[@]}")
+cflags32=(--target=powerpc-linux-gnu -mcpu=604 "${base[@]}" "${warn[@]}")
 objs32=()
 for s in "${srcs[@]}"; do
   o="$o32/${s%.*}.o"
@@ -50,7 +53,7 @@ for d in "$root"/build/src/compiler-rt-*.src/lib/builtins; do
 done
 [[ -n "$crt" ]] || { echo "aixemu32: run tools/build-compiler-rt.sh first (64-bit division builtins)" >&2; exit 1; }
 for b in udivmoddi4 udivdi3 umoddi3 divdi3 moddi3; do
-  clang --target=powerpc-linux-gnu -m32 -O2 -fno-builtin -ffreestanding -I"$crt" \
+  clang --target=powerpc-linux-gnu -m32 -mcpu=604 -O2 -fno-builtin -ffreestanding -I"$crt" \
     -w -DCOMPILER_RT_HAS_FLOAT16=0 -c "$crt/$b.c" -o "$o32/builtin_$b.o"
   objs32+=("$o32/builtin_$b.o")
 done

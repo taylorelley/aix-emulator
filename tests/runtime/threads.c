@@ -178,7 +178,10 @@ int main(void) {
 	/* recycle: churn the put/reuse race (see churn_work). Join churn: each
  	 * join puts the td while its thread may still be in its exit tail, and
  	 * the next create reuses it. Detach churn: the thread self-reclaims on
- 	 * exit and the next create reuses it -- same race, self-put side. */
+ 	 * exit and the next create reuses it -- same race, self-put side.
+ 	 * Kernel-thread-id budget: ids never recycle (aixemu MAXT=1024); the
+ 	 * churn adds ~600 creations and the reclaim stress below 64, so the
+ 	 * test sits at ~700/1024 -- raising these counts could hit EAGAIN. */
 	int recycle = 1;
 	for (int i = 0; i < 400; i++) {
 		pthread_t t0; void *r0;

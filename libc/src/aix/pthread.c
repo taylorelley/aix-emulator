@@ -321,7 +321,9 @@ struct aix_td *__aix_td_alloc(void)
 		 * existence without signalling (ESRCH once thread_terminate
 		 * has run); the kernel marks the thread dead as its last
 		 * guest-stack operation, so a dead verdict means the stack is
-		 * never touched again. The spin cap only guards a platform
+		 * never touched again. The AIX sig-0 existence contract is
+		 * *(assumed)* -- not yet observed on the VM (see
+		 * docs/abi/aixlibc.md); the spin cap only guards a platform
 		 * whose thread_kill(0) never reports death: then the stack is
 		 * leaked rather than unmapped under a possibly-live thread. */
 		long spins = 0;

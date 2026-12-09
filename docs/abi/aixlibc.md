@@ -212,6 +212,18 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   `thread_kill` is not among AIX libc's re-exported symbols (probes import
   it from `/unix` directly); aixemu implements it with `tgkill` to the
   thread's Linux tid.
+  The sig-0 form is an existence check without signalling: `thread_kill(tid,
+  0)` returns ESRCH once the thread is gone (POSIX `pthread_kill(t, 0)`
+  error-checking semantics). aixlibc's td-reuse death gate
+  (`__aix_td_alloc`, libc/src/aix/pthread.c) relies on this to wait out an
+  exiting thread's stack before recycling it. The contract is *(assumed)*
+  on AIX -- the sig-0 semantics have not been observed on the VM (the VM
+  threads runs predate the death gate); exercise it in the VM regression:
+  `thread_kill(dead_tid, 0)` must fail with ESRCH, and a live tid must
+  return 0. Under aixemu the behaviour is verified by the threads test's
+  recycle churn (330/330 runs): `tgkill(tid, 0)` reports ESRCH after
+  `thread_terminate`, and the gate's spin cap bounds the damage if an
+  AIX kernel ever differs.
 - `exit()` while other kernel threads run terminates the whole process with
   the exit status. Verified under aixemu (tests/aixemu/progs/kthread-exit.c:
   four threads spinning on a flag, `exit(3)` -> status 3, no hang): the

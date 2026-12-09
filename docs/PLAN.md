@@ -198,8 +198,11 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [x] Sockets: verify the kernel socket-call contracts on AIX (done
       2026-12-09, probes ksocket-*/krecvfrom/ksockopts; contracts in
       docs/abi/aixlibc.md § Sockets)
-- [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
-      calls, regcmp/regex, utmp, getuinfo, ...
+- [x] Remaining exports by usage (build/libc/missing): done as M3 on
+      branch `missing-exports` (waves 1-4 + stub tasks; the 77
+      binary-imported names — minus M2's load/loadbind and the 8
+      deferred libc128/fragment names — all provided; the M3 phase
+      note below carries the summary)
 - [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
       IBM ls, ksh93, make work on real AIX 7.2 with it
 - [ ] 32-bit libc (shr.o)
@@ -288,3 +291,99 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
   identification (M2); the dispatcher/aixemu-handler socket fixes and the
   runtime `net` test (in flight); the RW-vs-UA storage-class question on
   `__n_pthreads` in real libpthreads.
+
+### Phase note: missing exports (M3, 2026-12-09, branch `missing-exports`)
+
+**Goal:** the IBM 64-bit binaries in `private/` at least LOAD and run with
+our libc. The usage analysis (`.superagent/sdd/2026-12-09-missing-exports/
+analysis.md`) ranked all 1,683 missing exports: only 167 are imported by
+anything (77 by the 67 binaries); 1,516 (90%) are dead weight. The waves
+were implemented in usage order; each ended with probes + gates + commits
+(wave reports task-0..task-7 in that directory; the contracts are recorded
+in `docs/abi/aixlibc.md` § M3 missing-exports). The branch was rebased onto
+`libpthreads` b05eb54 (which carries the binutils BFD patch for the
+xcofflink assertion — a no-op for normal builds, verified byte-identical).
+
+**Waves and missing-count deltas** (`build/libc/missing` lines; each verified
+per wave — the file carries one longstanding `#` artifact line from the
+exports file's comment header):
+
+| wave | names | missing | what |
+|---|---|---|---|
+| baseline (99994ed) | — | 1684 | 1510 exports |
+| 1 (task 0) | 5 | 1679 | rpmatch, sys_errlist family, _B1_load stub |
+| 2a (task 1) | 2 | 1677 | __run_initial_ctors/__run_final_dtors |
+| 2b (task 2) | 32 | 1645 | __x* locale-object sweep |
+| 2c (task 3) | 7 | 1638 | AF* attribute-file API (real) |
+| 3 (task 4) | 11 | 1627 | regcmp/regex (real), aclx*, security stubs, __loadx |
+| 4 (task 5) | 16 | 1611 | nlist64 + ntoa family (real), singleton stubs, quotagroup |
+| stubs (task 6) | 11 | 1600 | utmp/utmpx `_r`, getuinfo*, gettimer |
+
+84 names total; 1,599 names remain missing (1,549 of AIX's 3,148 exports
+provided). All export classes match AIX's list (DS/RW as in
+`sysroot/libs/libc.a/shr_64.o.exports`).
+
+**Load-gate evidence** (the plan's bar: the binaries load and run to their
+own failures; "usage error or argument failure is a PASS — it proves the
+imports resolved"):
+
+- JFS2 helpers (task 3): defragfs loads with ZERO unresolved imports;
+  fsck64/logredo64/chfs64 load and run to their own failures — every AF*
+  import resolves (chfs64 went from 8 unresolved in task 3 to 3, the
+  remainder being M2's `load` + the deferred libc128 pair).
+- csum (task 4): regcmp/regex resolve; runs to its own argument failure.
+- crontab (tasks 4/6): ZERO unresolved imports (putpfileattr was the last
+  straggler); runs to its own state.
+- Task 7 suite (tests/m3/run.sh): ps/at/csum/crontab -l all load with zero
+  "not exported" / "cannot find" messages via the import-side stub
+  fixtures, and each reaches its own diagnostic (11 PASS: 7 probes +
+  4 load tests; chained from tests/libc/run.sh — 24 PASS total).
+- Remaining unresolved across every run: `load`/`loadbind` (M2's loader
+  work), the deferred libc128/fragment names, and rs_init/rs_op (wave 5,
+  pulled in only by the real libwlm.a).
+
+**Deferrals (documented, not stubbed):**
+
+- The libc128 128-bit printf/scanf family + fragment internals (8 names:
+  `_doprnt128`, `_doscan128`, `_dowprnt128`, `_dowscan128`, `cur_locale`,
+  `__get_lc_charmap_ptr`, `blocks_per_bucket`, `_create_notification_thread`)
+  — hard, low usage; fragment internals / later milestones (task 5 report).
+- `load`/`loadbind`: M2's loader work provides them (Global Constraints —
+  not re-implemented; they stay missing on this branch until the merge).
+- Wave-5 member-only families — **count reconciliation**: the analysis
+  labelled them "90 names" (§4; = the 167 union minus the 77
+  binary-imported, over its 52-library scope) while its group sums add to
+  97 (37+22+16+7+7+3+5) — the sums over-count because `getclock` is
+  listed in two groups and the group lists are illustrative ("largest
+  groups", with "…"), not an exhaustive partition. The task-7 rescan
+  (same methodology — `tools/xcoffdump.py` loader() + `tools/bigar.py` over
+  every archive member in `private/`; the binary scope reproduces the
+  analysis's 586-name figure exactly) finds **101 member-only names still
+  missing** after the waves — the broader member scope (every `private/`
+  archive, incl. inst_updt/vm-ref) minus the wave provisions from the
+  named groups (getauthdb/setauthdb wave 3, gettimer task 6, AFgetrec/
+  AFrewind wave 2c, sys_nerr/sys_siglist wave 1). Group breakdown of the
+  remainder (named groups): pthread-internal (5 of the named, group ×37),
+  security/user-db (20 of 22), libc128 (9 of 11 named — cur_locale/
+  __get_lc_charmap_ptr are binary-imported, part of the 8 above),
+  sockets/fd (6 of 7), aio/debug (3 of 4), WLM (2 of 4: rs_init/rs_op),
+  misc (3 of 4). Deferred to the IBM-shared-libs milestone (when those
+  libraries run against our libc — the libpthreads/dlopen milestones).
+- The ~1,500 zero-usage names stay unexported by decision (analysis §3.2:
+  "the list measures AIX's export surface, not demand"). Only the
+  HANDOFF-named families (utmp/utmpx `_r`, getuinfo*) got ENOSYS stubs
+  (task 6), so future binaries that import them at least load.
+
+**Suite integration + provisioning (task 7):** tests/m3/run.sh runs the
+seven wave probes (built per the probes' headers against build/libc/libc.a,
+run under AIXEMU_LIB=build/libc) plus the four IBM-binary load tests above;
+bounded, no VM; wired into tests/libc/run.sh. The sysroot/libs stub-archive
+provisioning was NOT done: the mechanism requires export lists extracted
+from the private reference (tools/extract-exports.sh), and libcfg.a/
+libcorcfg.a/libclic.a exist nowhere in `private/` while libmls.a/libaacct.a
+are broken symlinks — there is no clean-room source for those export lists
+(libodm.a is a real archive; it only needs to be on the library path). The
+load tests instead build import-side stub fixtures from committed
+name/class lists measured on the binaries' loader sections
+(tests/m3/stubs/*.exports — clean-room interface facts, clearly labelled
+as fixtures, never committed as archives).

@@ -198,8 +198,9 @@ long k_kwaitpid(long status, long pid, long options)
 	return r;
 }
 
-/* execve: a 64-bit XCOFF program re-enters aixemu (via qemu-ppc64); other
- * files (Linux executables, scripts) are run by Linux directly. */
+/* execve: a 64-bit (0x01F7) or 32-bit (0x01DF) XCOFF program re-enters aixemu
+ * (via qemu-ppc64); the loader's parse path handles each width. Other files
+ * (Linux executables, scripts) are run by Linux directly. */
 long k_execve(long path, long argv, long envp)
 {
 	u8 hdr[2] = {0, 0};
@@ -210,12 +211,7 @@ long k_execve(long path, long argv, long envp)
 	lsys3(SYS_read, fd, hdr, 2);
 	lsys1(SYS_close, fd);
 	u16 magic = (u16)(hdr[0] << 8 | hdr[1]);
-	if (magic == 0x01DF) {
-		eprintf("aixemu: %s: 32-bit AIX programs are not supported yet\n", (char *)path);
-		set_errno(8); /* ENOEXEC */
-		return -1;
-	}
-	if (magic != 0x01F7)
+	if (magic != 0x01F7 && magic != 0x01DF)
 		return kret(lsys3(SYS_execve, path, argv, envp));
 
 	const char *qemu = getenv_host("AIXEMU_QEMU"), *loader = getenv_host("AIXEMU_LOADER");

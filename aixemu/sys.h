@@ -2,8 +2,19 @@
 #ifndef AIXEMU_SYS_H
 #define AIXEMU_SYS_H
 
+/* u64/i64 are 64-bit quantities (guest addresses, XCOFF64 fields, file offsets)
+ * regardless of the host word size, so they must not ride on `long` (which is
+ * 32-bit in a 32-bit build). On a 64-bit host `long` is already 64-bit and is
+ * kept verbatim, so the ppc64 build is unchanged; a 32-bit build falls back to
+ * `long long`. This keeps the loader source width-neutral (it compiles at both
+ * widths -- the 32-bit emulator binary itself is a later task). */
+#if __SIZEOF_LONG__ == 8
 typedef unsigned long u64;
 typedef long i64;
+#else
+typedef unsigned long long u64;
+typedef long long i64;
+#endif
 typedef unsigned int u32;
 typedef int i32;
 typedef unsigned short u16;

@@ -1,7 +1,9 @@
-/* aixemu: XCOFF64 loader -- maps an AIX program and the shared objects it
+/* aixemu: XCOFF loader -- maps an AIX program and the shared objects it
  * imports (archive members such as libc.a(shr_64.o)), applies loader-section
  * relocations, and binds imports: from other modules by name, from the
- * kernel (/unix) through kernel.c.
+ * kernel (/unix) through kernel.c. Both widths are supported: XCOFF64 (magic
+ * 0x01F7) and XCOFF32 (magic 0x01DF); the width-dependent field layouts are
+ * measured and documented at parse().
  *
  * Format: IBM AIX Files Reference, "XCOFF Object File Format" and "ar File
  * Format (Big)" (public documentation). */
@@ -32,6 +34,7 @@ struct module {
 	u64 size;
 	int nscns;
 	u8 *scnhdr;
+	u8 width32;		/* 1 when this module is XCOFF32 (magic 0x01DF) */
 	u64 text_vaddr, text_size, text_off;
 	u64 data_vaddr, data_size, data_off, bss_end;
 	u64 tdelta, ddelta;
@@ -121,23 +124,61 @@ static u64 sdelta(struct module *m, int scnum)
 {
 	if (scnum <= 0 || scnum > m->nscns)
 		return 0;
-	u32 flags = be32(m->scnhdr + 72 * (scnum - 1) + 64) & 0xffff;
+	/* Scnhdr: 72 B (flags @ +64) for XCOFF64, 40 B (flags @ +36) for XCOFF32 */
+	u32 flags = be32(m->scnhdr + (m->width32 ? 40 : 72) * (scnum - 1) + (m->width32 ? 36 : 64)) & 0xffff;
 	return flags == STYP_TEXT ? m->tdelta : m->ddelta;
 }
 
+/* Parse the file header, section headers, loader section (symbol table, string
+ * tables, import ids) and relocation table of an XCOFF module. XCOFF64 (magic
+ * 0x01F7) and XCOFF32 (magic 0x01DF) share the structure but differ in widths
+ * and field layout; every width-dependent read is measured (M5 survey Area 3,
+ * cross-checked against tools/xcoffdump.py and the project's binutils):
+ *
+ *              XCOFF64                  XCOFF32
+ *   filehdr    24 B                     20 B
+ *   Scnhdr     72 B; vaddr/size/off     40 B; vaddr/size/off be32
+ *              be64 @16/24/32; flags    be32 @12/16/20; flags
+ *              @64                      @36
+ *   loader hdr 10 fields; impoff/stoff/ 8 x be32 (ver, nsyms, nreloc, istlen,
+ *              symoff/rldoff be64       nimpid, impoff, stlen, stoff);
+ *              @24/32/40/48; symoff     symoff = 32; NO rldoff -- the reloc
+ *              observed = 56            table sits after the symtab
+ *   sym entry  24 B; value be64 @0;     24 B; name inline (8 B @0) or, when
+ *              name = strtab off be32   the first 4 bytes are zero, a be32
+ *              @8; value/scnum/type/    strtab offset @4; value be32 @8;
+ *              cls/ifile @12..19        scnum/type/cls/ifile @12..19
+ *   reloc      16 B; vaddr be64 @0;     12 B; vaddr be32 @0; symndx be32 @4;
+ *              r_type be16 @8; secnum   r_type be16 @8; secnum be16 @10
+ *              @10; symnum be32 @12     (r_type = type | rsize << 8)
+ *   entry      opthdr entry[8] @80      opthdr entry[4] @16 (E1-gated)
+ */
 static void parse(struct module *m)
 {
 	u8 *f = m->img;
-	if (be16(f) != 0x01F7)
-		die("%s: not a 64-bit XCOFF module (magic %x)", m->spec, be16(f));
+	u16 magic = be16(f);
+	if (magic != 0x01F7 && magic != 0x01DF)
+		die("%s: not an XCOFF module (magic %x)", m->spec, magic);
+	m->width32 = magic == 0x01DF;
 	m->nscns = be16(f + 2);
 	u16 opthdr = be16(f + 16);
-	m->scnhdr = f + 24 + opthdr;
+	int fhlen = m->width32 ? 20 : 24;	/* filehdr: 20 B (32-bit), 24 B (64-bit) */
+	int scnlen = m->width32 ? 40 : 72;	/* Scnhdr:  40 B (32-bit), 72 B (64-bit) */
+	m->scnhdr = f + fhlen + opthdr;
 	u8 *ldr = NULL;
 	for (int i = 0; i < m->nscns; i++) {
-		u8 *s = m->scnhdr + 72 * i;
-		u32 flags = be32(s + 64) & 0xffff;
-		u64 vaddr = be64(s + 16), size = be64(s + 24), off = be64(s + 32);
+		u8 *s = m->scnhdr + scnlen * i;
+		u32 flags = be32(s + (m->width32 ? 36 : 64)) & 0xffff;
+		u64 vaddr, size, off;
+		if (m->width32) {
+			vaddr = be32(s + 12);
+			size = be32(s + 16);
+			off = be32(s + 20);
+		} else {
+			vaddr = be64(s + 16);
+			size = be64(s + 24);
+			off = be64(s + 32);
+		}
 		if (flags == STYP_TEXT)
 			m->text_vaddr = vaddr, m->text_size = size, m->text_off = off;
 		else if (flags == STYP_DATA)
@@ -149,15 +190,36 @@ static void parse(struct module *m)
 	}
 	if (!m->bss_end)
 		m->bss_end = m->data_vaddr + m->data_size;
-	if (opthdr >= 0x58 && (be16(f + 18) & 0x0002))
-		m->entry_desc = be64(f + 24 + 80);
+	/* Entry point, from the optional header, gated by the E1 flag (f_flags bit
+	 * 0x0002): XCOFF64 entry[8] @ +80 (needs opthdr >= 0x58); XCOFF32 entry[4]
+	 * @ +16 (needs opthdr >= 20). Both are data-segment vaddrs; module_entry()
+	 * adds ddelta. */
+	if (m->width32) {
+		if (opthdr >= 20 && (be16(f + 18) & 0x0002))
+			m->entry_desc = be32(f + fhlen + 16);
+	} else if (opthdr >= 0x58 && (be16(f + 18) & 0x0002))
+		m->entry_desc = be64(f + fhlen + 80);
 	if (!ldr)
 		die("%s: no loader section", m->spec);
 
 	m->nsyms = be32(ldr + 4);
 	m->nreloc = be32(ldr + 8);
 	m->nimp = be32(ldr + 16);
-	u64 impoff = be64(ldr + 24), stoff = be64(ldr + 32), symoff = be64(ldr + 40), rldoff = be64(ldr + 48);
+	u64 impoff, stoff, symoff, rldoff;
+	if (m->width32) {
+		/* XCOFF32 loader header: 8 x be32; the symbol table follows the
+		 * header (symoff = 32) and the relocation table follows the symbol
+		 * table (there is no rldoff field). */
+		impoff = be32(ldr + 20);
+		stoff = be32(ldr + 28);
+		symoff = 32;
+		rldoff = symoff + 24 * m->nsyms;
+	} else {
+		impoff = be64(ldr + 24);
+		stoff = be64(ldr + 32);
+		symoff = be64(ldr + 40);
+		rldoff = be64(ldr + 48);
+	}
 	m->imp_path = xalloc(sizeof(char *) * m->nimp);
 	m->imp_base = xalloc(sizeof(char *) * m->nimp);
 	m->imp_mem = xalloc(sizeof(char *) * m->nimp);
@@ -174,8 +236,28 @@ static void parse(struct module *m)
 	for (int i = 0; i < m->nsyms; i++) {
 		u8 *s = ldr + symoff + 24 * i;
 		struct sym *y = &m->syms[i];
-		y->value = be64(s);
-		y->name = (char *)ldr + stoff + be32(s + 8);
+		if (m->width32) {
+			/* XCOFF32 sym entry: name inline (8 B) or, when the first
+			 * 4 bytes are zero, a be32 string-table offset @ +4; value
+			 * be32 @ +8. An 8-character inline name has no NUL in its
+			 * field, so copy it NUL-terminated (matches xcoffdump's
+			 * rstrip); shorter names are NUL-padded and can be pointed
+			 * at directly. */
+			if (s[0] | s[1] | s[2] | s[3]) {
+				if (s[7]) {
+					char *nb = xalloc(9);
+					memcpy(nb, s, 8);
+					nb[8] = 0;
+					y->name = nb;
+				} else
+					y->name = (char *)s;
+			} else
+				y->name = (char *)ldr + stoff + be32(s + 4);
+			y->value = be32(s + 8);
+		} else {
+			y->value = be64(s);
+			y->name = (char *)ldr + stoff + be32(s + 8);
+		}
 		y->scnum = (i16)be16(s + 12);
 		y->type = s[14];
 		y->cls = s[15];
@@ -260,16 +342,49 @@ static u64 resolve(struct module *m, struct sym *y)
 	return a;
 }
 
+/* Apply the loader-section relocations. XCOFF64 entries are 16 B (vaddr be64
+ * @0, r_type be16 @8, secnum @10, symnum be32 @12); XCOFF32 ldrel entries are
+ * 12 B (vaddr be32 @0, symndx be32 @4, r_type be16 @8, rsecnm be16 @10), where
+ * r_type = type | (rsize << 8) and the field width is (rsize & 0x1f) + 1 bits
+ * (0x3f for 64-bit). The symndx convention is shared: 0 -> text delta, 1/2 ->
+ * data delta, >= 3 -> symbol (symndx - 3).
+ *
+ * Applied types: R_POS/R_RL/R_RLA (add), R_NEG (subtract), and -- XCOFF32 only
+ * -- R_REF, which is a non-relocating reference (it stops the AIX linker's GC
+ * from dropping a csect) and has no field to update. The survey measured the
+ * loader relocations of real 32-bit modules (libc.a shr.o: 16439, a linked
+ * executable: 2) as entirely R_POS; R_TOC/R_RBR_26 and the other XCOFF32 types
+ * occur as *section* relocations, which ld resolves at link time and which
+ * therefore never reach the loader. Applying them at load time would need a TOC
+ * model / branch patching this loader does not have (the 64-bit loader has none
+ * either), so they are decoded by the parse path but reported here rather than
+ * applied -- a loud signal, not a silently wrong image. */
 static void relocate(struct module *m)
 {
 	for (u32 i = 0; i < m->nreloc; i++) {
-		u8 *r = m->rel + 16 * i;
-		u64 vaddr = be64(r);
-		u16 rt = be16(r + 8);
-		i16 secnm = (i16)be16(r + 10);
-		u32 symndx = be32(r + 12);
-		u8 type = rt & 0xff, bits = (rt >> 8 & 0x3f) + 1;
-		u64 where = vaddr + sdelta(m, secnm), v;
+		u64 vaddr, v, where;
+		u16 rt;
+		i16 secnm;
+		u32 symndx;
+		u8 type, bits;
+		if (m->width32) {
+			u8 *r = m->rel + 12 * i;
+			vaddr = be32(r);
+			symndx = be32(r + 4);
+			rt = be16(r + 8);
+			secnm = (i16)be16(r + 10);
+		} else {
+			u8 *r = m->rel + 16 * i;
+			vaddr = be64(r);
+			rt = be16(r + 8);
+			secnm = (i16)be16(r + 10);
+			symndx = be32(r + 12);
+		}
+		type = rt & 0xff;
+		bits = m->width32 ? ((rt >> 8 & 0x1f) + 1) : ((rt >> 8 & 0x3f) + 1);
+		if (m->width32 && type == 0x0f) /* R_REF: non-relocating reference */
+			continue;
+		where = vaddr + sdelta(m, secnm);
 		if (symndx < 3)
 			v = symndx == 0 ? m->tdelta : m->ddelta;
 		else {
@@ -284,6 +399,8 @@ static void relocate(struct module *m)
 			*(u64 *)where += v;
 		else if (bits == 32)
 			*(u32 *)where += (u32)v;
+		else if (m->width32 && bits == 16)
+			*(u16 *)where += (u16)v;
 		else
 			die("%s: unsupported relocation size %d", m->spec, bits);
 	}

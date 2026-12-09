@@ -2,7 +2,8 @@
  *
  * create/join, a mutex+once stress, a cond (one waiter and one signaler: the
  * waiter proceeds only after the signaler has set the flag, under a mutex), a
- * detach, a per-thread TLS errno check, and a detached-thread reclaim stress
+ * detach, a per-thread TLS errno check, a td put/reuse churn (the threads
+ * flake: see churn_work), and a detached-thread reclaim stress
  * (see below). The sync objects are hand-declared
  * AIX-layout objects: the sizes and the static-initializer flag words are
  * measured facts (libc/abi/pthread_objects.facts, docs/abi/aixlibc.md § Pthread
@@ -114,6 +115,16 @@ static void *errno_work(void *arg) {
 	tls_errno = *_Errno();             /* the worker's own errno cell */
 	return 0;
 }
+/* ---- recycle stress: the put/reuse race (the threads flake). A thread that
+ * exits as fast as possible is joined (or detached) immediately, and the next
+ * create reuses the td the previous exit path just put -- while the exited
+ * thread may still be running its exit tail on its stack. If reuse releases
+ * the stack before the old owner is gone, the new thread runs on the old
+ * owner's live stack and the two corrupt each other's frames (observed:
+ * SIGILL at pc 0). Churn the race hard: every iteration is one opportunity.
+ * ---- */
+static volatile long churn_done;
+static void *churn_work(void *arg) { churn_done++; return arg; }
 /* ---- reclaim: see the header comment. 64 threads meet at the barrier;
  * all but the last futex-wait (creating a wake pipe) and are detached, so
  * every exit path must recycle its td and close the pipe. ---- */
@@ -164,6 +175,24 @@ int main(void) {
 	ok &= pthread_join(et, &r) == 0;
 	int tls = (tls_errno == 9 && *_Errno() == 0);   /* 9 = AIX EBADF (macros.facts) */
 	ok &= tls;
+	/* recycle: churn the put/reuse race (see churn_work). Join churn: each
+ 	 * join puts the td while its thread may still be in its exit tail, and
+ 	 * the next create reuses it. Detach churn: the thread self-reclaims on
+ 	 * exit and the next create reuses it -- same race, self-put side. */
+	int recycle = 1;
+	for (int i = 0; i < 400; i++) {
+		pthread_t t0; void *r0;
+		recycle &= pthread_create(&t0, 0, churn_work, (void *)(long)i) == 0;
+		recycle &= pthread_join(t0, &r0) == 0 && (long)r0 == i;
+	}
+	for (int i = 0; i < 200; i++) {
+		pthread_t t0;
+		recycle &= pthread_create(&t0, 0, churn_work, 0) == 0;
+		recycle &= pthread_detach(t0) == 0;
+	}
+	for (int i = 0; i < 100000000 && churn_done < 600; i++) window = i;
+	recycle &= (churn_done == 600);
+	ok &= recycle;
 	/* reclaim: with NOFILE lowered to 64, the barrier stress leaks ~30 wake
 	 * pipes when detached reclaim is broken; the fd table then stays
 	 * exhausted and probe pipe() never succeeds. Working reclaim closes
@@ -194,7 +223,7 @@ int main(void) {
 		}
 	}
 	ok &= reclaim;
-	printf("%s threads (counter=%ld mutex=%ld once=%d cond=%d detach=%d tls=%d reclaim=%d)\n",
-	       ok ? "OK" : "FAIL", counter, mcount, once_calls, cond, detach, tls, reclaim);
+	printf("%s threads (counter=%ld mutex=%ld once=%d cond=%d detach=%d tls=%d recycle=%d reclaim=%d)\n",
+	       ok ? "OK" : "FAIL", counter, mcount, once_calls, cond, detach, tls, recycle, reclaim);
 	return ok ? 0 : 1;
 }

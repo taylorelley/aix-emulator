@@ -24,8 +24,10 @@
  * - AFnxtrec returns NULL past the last record; AFrewind restarts the
  *   iteration.
  * - AFgetrec finds the record carrying an attribute name.
- * - AFclose returns 0; _AF_rmutex is exported RW data (address taken,
- *   zero-initialised).
+ * - AFclose returns 0; the error-convention branches (AFopen with
+ *   maxrecsiz=0, AFclose(NULL), AFrewind(NULL) -> NULL/EINVAL paths);
+ *   _AF_rmutex is exported RW data (address taken, first word zero,
+ *   word[1] = the documented AIX mutex init flag).
  *
  * Build and run (link the archive directly, as for the m3wave1 probe):
  *   build/aixkit/bin/aix-cc -O1 tests/aixemu/progs/m3af.c \
@@ -41,6 +43,7 @@
  * and the stub-linked binary fails to load under AIXEMU_LIB=build/libc:
  *   "AFopen not exported by libc.a(shr_64.o)".
  */
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -155,11 +158,22 @@ int main(void)
 	/* ---- close ---- */
 	chk(AFclose(af) == 0, "AFclose == 0");
 
+	/* ---- error conventions (attrfile.c's implemented branches) ---- */
+	errno = 0;
+	chk(AFopen(FIXTURE, 0, 8) == 0 && errno == EINVAL,
+	    "AFopen(maxrecsiz=0) == NULL/EINVAL");
+	errno = 0;
+	chk(AFclose(0) == EOF && errno == EINVAL, "AFclose(NULL) == EOF/EINVAL");
+	errno = 0;
+	chk(AFrewind(0) == EOF && errno == EINVAL, "AFrewind(NULL) == EOF/EINVAL");
+
 	/* ---- _AF_rmutex: exported RW data. The address check is the
 	 * runtime proof the import resolved: an unresolved data import
-	 * lands as zero. ---- */
+	 * lands as zero. Word[1]=2 is the documented AIX mutex static
+	 * initialiser flag attrfile.c defines it with. ---- */
 	void *rm = (void *)_AF_rmutex;
-	chk(rm != 0 && _AF_rmutex[0] == 0, "_AF_rmutex exported, zeroed");
+	chk(rm != 0 && _AF_rmutex[0] == 0 && _AF_rmutex[1] == 2,
+	    "_AF_rmutex exported, zeroed, init flag set");
 
 	if (fails) {
 		printf("FAIL m3af (%d)\n", fails);

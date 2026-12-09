@@ -48,11 +48,13 @@
  *   (a second record slot in AIX's struct — no documented use, nothing
  *   observable here needs it); AF_dbuf likewise (no documented use).
  * - Error conventions: AFopen returns NULL on an unopenable file or a
- *   bad argument (errno from fopen / EINVAL), AFclose/AFrewind return 0
- *   on success and EOF on failure (NULL handle -> EOF, errno EINVAL),
- *   AFnxtrec returns NULL at end of file, AFgetatr/AFgetrec return NULL
- *   when no attribute/record carries the name. AIX's exact codes are
- *   undocumented.
+ *   bad argument (errno from fopen / EINVAL), AFclose returns 0 on
+ *   success and EOF on failure (fclose error, or NULL handle -> EOF
+ *   with errno EINVAL), AFrewind returns 0 except for a NULL handle
+ *   (rewind clears the error indicator per C99, so stream state cannot
+ *   fail it), AFnxtrec returns NULL at end of file, AFgetatr/AFgetrec
+ *   return NULL when no attribute/record carries the name. AIX's exact
+ *   codes are undocumented.
  * - _AF_rmutex: AIX exports it as RW data; its type and size are
  *   undocumented. Shape chosen: a pthread mutex in the AIX pthread
  *   model (64 bytes, static-initialiser flag word[1]=2 —
@@ -225,8 +227,8 @@ int AFrewind(AFILE_t af)
 		errno = EINVAL;
 		return EOF;
 	}
-	rewind(af->AF_iop);
-	return ferror(af->AF_iop) ? EOF : 0;
+	rewind(af->AF_iop); /* clears the error indicator (C99), so it cannot fail */
+	return 0;
 }
 
 ATTR_t AFnxtrec(AFILE_t af)

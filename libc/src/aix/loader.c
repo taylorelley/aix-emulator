@@ -289,10 +289,11 @@ static unsigned char *map_file(const char *path, unsigned long *size)
 	int fd = __k_kopen(path, K_OPEN_RDONLY, 0);
 	if (fd < 0) {
 		/* oracle (obs 9/10): a missing file is ENOENT; anything
-		 * else that stops the load -- a directory (AIX open fails
-		 * ENODEV there), a permission problem -- is the non-archive
-		 * answer EACCES (kloader-dl observed dlopen("/tmp")=13 on
-		 * both libcs) */
+		 * else that stops the load is the non-archive answer
+		 * EACCES (kloader-dl observed dlopen("/tmp")=13 on both
+		 * libcs). A directory is the common case: AIX opens and
+		 * seeks it fine and its mmap fails ENODEV (handled below);
+		 * Linux fails the open with EISDIR. */
 		errno = errno == ENOENT ? ENOENT : EACCES;
 		return 0;
 	}
@@ -1085,7 +1086,9 @@ void *dlopen(const char *path, int flags)
 	if (h < 0) {
 		/* capture errno before any other call (dl_modname/strerror
 		 * could otherwise clobber it -- the oracle's errno values
-		 * are part of the contract) */
+		 * are part of the contract); restore it explicitly before
+		 * returning so the contract does not depend on the
+		 * helpers' internals */
 		int e = errno;
 		char name[256];
 		dl_modname(path, name, sizeof name);
@@ -1098,6 +1101,7 @@ void *dlopen(const char *path, int flags)
 		else
 			/* obs 10: EACCES -> "Permission denied" (strerror) */
 			dl_seterr("%s", strerror(e));
+		errno = e;
 		return 0;
 	}
 	dl_err_msg = 0;   /* obs 1: dlerror null after a successful dlopen */

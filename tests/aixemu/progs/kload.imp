@@ -1,0 +1,3 @@
+#! /unix
+kload syscall3264
+kloadquery syscall3264

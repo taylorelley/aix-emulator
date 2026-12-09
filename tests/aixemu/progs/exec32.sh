@@ -91,6 +91,9 @@ build k32kcall "$progs/k32kcall.c" -Wl,-bI:"$progs/k32kcall.imp"
 build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
 build k32fs   "$progs/k32fs.c"
 build k32sig  "$progs/k32sig.c"
+build t32echo "$progs/tools32_echo.c"
+build t32head "$progs/tools32_head.c"
+build t32cat  "$progs/tools32_cat.c"
 
 run hello    "hello from a Linux-linked AIX binary" 0
 run k32sys   "k32sys: done"  0
@@ -125,5 +128,28 @@ if [[ $rc == 0 && $(printf '%s' "$got" | tail -1) == "k32fs: done" ]]; then
 else
   echo "FAIL k32fs-root-overlay (exit $rc)"; printf '%s\n' "$got" | tail -6; fail=1
 fi
+
+# --- the 32-bit tool gate: echo/head/cat equivalents under aixemu32 ---
+# READ-ONLY invocations. IBM's own /usr/bin/echo,head,cat ARE 32-bit XCOFF
+# (0x01DF) but do not run under aixemu32 (SIGSEGV, not SIGILL -- see the
+# task-5 report), so these kit-built equivalents stand in for them: the same
+# open/fstat/read/write/close kernel-call path through OUR 32-bit stack.
+printf 'line1\nline2\nline3\n' > "$work/h"
+printf 'hello tools\n' > "$work/c"
+
+tools() { # name want args...
+  local name=$1 want=$2; shift 2
+  local got rc
+  got=$(AIXEMU_LIB="$lib32" timeout 60 "$root/aixemu/aixemu32" "$work/$name" "$@" 2>&1); rc=$?
+  if [[ $rc == 0 && "$got" == "$want" ]]; then
+    echo "PASS $name (exit $rc)"
+  else
+    echo "FAIL $name (exit $rc, want [$want])"; echo "  got: [$got]"; fail=1
+  fi
+}
+tools t32echo "hello 32-bit tools" hello 32-bit tools
+tools t32cat  "hello tools" "$work/c"
+tools t32head "line1
+line2" -n 2 "$work/h"
 
 exit $fail

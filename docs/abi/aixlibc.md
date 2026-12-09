@@ -349,9 +349,10 @@ loader resolves their `pthread_*` imports from our module, whose
 ## Loader interface (verified on the AIX 7.2 TL4 SP2 VM, 2026-12-09)
 
 Black-box facts about the system loader surface, recorded to feed the
-`dlopen`/`load` TODO. Source: probe kloader-dl (13/13) and probe
-kloader-block, run on the VM. Runtime-printed `dlerror` texts are recorded
-as observed.
+`dlopen`/`load` TODO. Source: probes kloader-dl (13/13), kloader-block,
+kload (12/12) and kblock-call, run on the VM in three rounds
+2026-12-09 (round-2/3 facts: the kload-probes and blockcall reports).
+Runtime-printed `dlerror` texts are recorded as observed.
 
 - `dlopen("./libgreet.a(shr_64.o)", RTLD_NOW|RTLD_MEMBER)` returns a
   **small-integer handle** (h=3, not a pointer); each dlopen call returns a
@@ -379,13 +380,52 @@ as observed.
   kernel-side load services. `load`/`unload` and
   `dlopen`/`dlsym`/`dlclose`/`loadquery` are libc exports; `loadbind` is a
   kernel re-export class (SV3264) import.
-- The per-process loader callback block at `*(&errno + 16)` holds a callback
-  table with **≥15 entries** (mapped +0..+112 by probe kloader-block). All
-  mapped entries share one TOC (one module). The +80 entry is confirmed as
-  the terminate-modules entry (the `exit`/`__modfini64` path). Walking past
-  the valid region dereferences garbage and SIGSEGVs — signal containment
-  is not yet implemented. **Which entries `dlopen`/`load` actually use is
-  NOT yet identified** (M2 work).
+- The per-process loader callback block at `*(&errno + 16)` holds a
+  callback table with **15 contiguous valid descriptors** (+0..+112, all
+  one TOC — one module; probe kloader-block, containment-fixed). From
+  +120 the words read back as PowerPC instruction codes — the walk has
+  left the table into the loader module's text — and a NULL word at +328
+  bounded the scan. The +80 entry is the terminate-modules entry
+  (corroborated: after state damage the process dies in exit processing,
+  consistent with the documented `exit`/`__modfini64` path).
+- **The loader-block entries are NOT black-box callable** (probe
+  kblock-call: 14 entries × 7 shapes, fresh process per pair, VM). The
+  loader-module region is mapped read-only and the entry prologues write
+  through r2 at entry-specific offsets (+0 → r2+0x400, +48/+56 → r2+0;
+  proven: r2=0 moves the fault to 0x400, r2=toc faults on the read-only
+  page at toc+0x400). With r2=block (writable) entry +0 validates its
+  path argument (bogus → 0/ENOENT), but the load path then needs
+  per-process state below the block that cannot be provisioned (mmap
+  refused). **No entry is identified with contract-level confidence** —
+  a negative result, verified on the VM.
+- `/unix` `kload(r3=path, r4=flags, r5 ignored)` (probe kload, VM):
+  needs the same member bit as public `load` — 0x100 (`L_LOADMEMBER`; a
+  single-bit scan over 0x1..0x40000 found 0x100 the only bit that
+  succeeds). Returns a nonzero **mapped, readable address that is NOT
+  the module data base** (stable within a process, varying across
+  processes). Registers nothing with the user loader (the public
+  `loadquery` list is unchanged afterwards). errno untouched on success.
+  Failure shapes return 0 with errno set (ENOENT without the member bit
+  or for a bogus path; ENOEXEC for a whole archive without `(member)`
+  syntax). **A successful `kload` poisons the process for the public
+  loader** when the module was not publicly loaded first: `load()`
+  afterwards → 0/ENOMEM and the `loadquery` walk → SIGSEGV (observed).
+- `/unix` `kloadquery(cmd, buf, len)` (probe kload, VM): accepts cmds
+  1, 3, 4, 5, 6 (cmd 3 returns the LIBPATH `"/usr/lib:/lib"`);
+  `L_GETINFO` (2) → -1/EINVAL, so it is **not the public `loadquery`** —
+  the `ld_info` chain is built in user space, not by the kernel. The
+  buffer length is validated (too small → ENOMEM); errno untouched on
+  success; non-destructive (public `load`/`loadquery` still work
+  afterwards).
+- **Ruling (rounds 2–3):** the system-loader-entry route and the `kload`
+  route are both rejected; aixlibc implements the loader API itself — a
+  mini-loader (module parse/map/relocations/constructors) with its own
+  loader block keeping the documented shape (15 descriptors, version
+  byte 4) but its own calling convention, since M2 owns both sides. Copy
+  the errno semantics: loader calls leave errno untouched on success.
+  (Sources: kload-probes-report §6 and blockcall-report §6; probes
+  tests/aixemu/progs/kload.c and tests/aixemu/progs/kblock-call.c,
+  VM-verified.)
 
 ## Atomicity: lwarx/stwcx. reservations
 

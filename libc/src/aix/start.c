@@ -35,8 +35,22 @@ weak_alias(__errno_location, ___errno_location);
  * (docs/abi/aixemu.md). */
 static char **exec_argv(void)
 {
+#ifdef __64BIT__
 	char *ctx = (char *)&__k_errno - 272;
 	return *(char ***)(ctx + 32);
+#else
+	/* 32-bit: the errno-relative exec context is a 64-bit layout fact
+	 * (errno is 8 bytes at ctx+272 there; 4 bytes here) -- reading
+	 * &errno-240 at 32-bit returns layout-dependent garbage and the
+	 * argv[0] scan crashed (measured, M5 task 3 VM gate). The 32-bit
+	 * argv source is crt0_32's p_xargv common (M5 task 2 measured
+	 * entry contract), but an executable common is not importable from
+	 * a shared module without loader machinery GNU ld cannot express
+	 * (measured: undefined reference at the shr.o link). __progname
+	 * stays "" at 32-bit for now *(assumed)*: no task-3/5 gate reads
+	 * it; a later task can capture argv from __mod_init's registers. */
+	return 0;
+#endif
 }
 
 static int started;
@@ -90,6 +104,7 @@ void __mod_init(int phase)
  * is at *(&errno + 16); its callback table at +8, terminate at +80. */
 hidden void __aix_term_modules(void)
 {
+#ifdef __64BIT__
 	char *blk = *(char **)((char *)&__k_errno + 16);
 	if (!blk)
 		return;
@@ -98,4 +113,11 @@ hidden void __aix_term_modules(void)
 		return;
 	void (*term)(void *) = *(void (**)(void *))(tab + 80);
 	term(blk);
+#else
+	/* 32-bit: *(&errno + 16) is the same 64-bit loader-layout fact as
+	 * exec_argv's context read -- at 32-bit it returns garbage and
+	 * exit() crashed (measured, M5 task 3 VM gate). Module terminators
+	 * are skipped at 32-bit for now *(assumed)*: C++ static destructors
+	 * at exit are an M5 follow-up; the 32-bit gate programs are C. */
+#endif
 }

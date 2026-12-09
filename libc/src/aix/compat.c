@@ -192,7 +192,15 @@ int unatexit(void (*f)(void)) { return -1; }
 
 /* ---- BSD-style signals ---- */
 struct aix_sigvec { void (*sv_handler)(int); int sv_mask; int sv_flags; };
+#ifdef __64BIT__
 _Static_assert(sizeof(struct aix_sigvec) == 16, "struct sigvec");
+#else
+/* 32-bit: measured 12 bytes, sv_mask@4 sv_flags@8 (M5 task 3: abicheck -m32
+ * against the AIX 7.2 reference headers, sys/signal.h). */
+_Static_assert(sizeof(struct aix_sigvec) == 12, "struct sigvec");
+_Static_assert(__builtin_offsetof(struct aix_sigvec, sv_mask) == 4, "sv_mask");
+_Static_assert(__builtin_offsetof(struct aix_sigvec, sv_flags) == 8, "sv_flags");
+#endif
 
 static void mask_to_set(int m, sigset_t *s)
 {

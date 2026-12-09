@@ -1,14 +1,16 @@
 /* aixlibc: AIX's FILE, mapped onto musl streams.
  *
- * AIX programs use the 88-byte FILE of AIX's <stdio.h> (sysroot/abi/
- * stdio-file.facts): stdin/stdout/stderr are &_iob[0..2], and the getc/putc
- * macros compiled into programs work on _ptr/_cnt/_flag directly, calling
- * __filbuf/__flsbuf when _cnt runs out. Each AIX FILE here fronts a musl
- * stream (kept in a slot AIX leaves unused) and keeps _cnt at 0, so every
- * macro getc/putc reaches __filbuf/__flsbuf; _flag carries the EOF and error
- * bits and _file the descriptor. Compiled without the __m_ renames
- * (AIXLIBC_STDIO_C), so `fputc` here is the exported wrapper and `__m_fputc`
- * musl's function. */
+ * AIX programs use the FILE of AIX's <stdio.h> (64-bit: 88 bytes,
+ * sysroot/abi/stdio-file.facts; 32-bit: 32 bytes with a different field
+ * order, sysroot/abi/abi32.md): stdin/stdout/stderr are &_iob[0..2], and
+ * the getc/putc macros compiled into programs work on _ptr/_cnt/_flag
+ * directly, calling __filbuf/__flsbuf when _cnt runs out. Each AIX FILE
+ * here fronts a musl stream (64-bit: kept in a slot AIX leaves unused;
+ * 32-bit: the FILE has no unused field, so a side table maps it) and keeps
+ * _cnt at 0, so every macro getc/putc reaches __filbuf/__flsbuf; _flag
+ * carries the EOF and error bits and _file the descriptor. Compiled without
+ * the __m_ renames (AIXLIBC_STDIO_C), so `fputc` here is the exported
+ * wrapper and `__m_fputc` musl's function. */
 #include <stdarg.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -42,6 +44,7 @@ int __m___fpurge(FILE *);
 
 extern FILE __stdin_FILE, __stdout_FILE, __stderr_FILE;
 
+#ifdef __64BIT__
 /* AIX's FILE (stdio-file.facts: 88 bytes; _cnt 40, _file 44, _flag 52) */
 struct __aix_FILE {
 	unsigned char *_ptr, *_base, *_bufendp;
@@ -53,23 +56,103 @@ struct __aix_FILE {
 };
 _Static_assert(sizeof(struct __aix_FILE) == 88, "AIX FILE size");
 
-#define SLOT(a) ((a)->_unused1[3])   /* the musl stream behind an AIX FILE */
+#define SLOT_GET(a) ((FILE *)(a)->_unused1[3])   /* the musl stream behind an AIX FILE */
+#define SLOT_PUT(a, m) ((a)->_unused1[3] = (long)(m))
+#define SLOT_DEL(a) ((a)->_unused1[3] = 0)
 struct __aix_FILE _iob[16] = {
 	{._file = 0, ._flag = A_IOREAD, ._unused1 = {0, 0, 0, (long)&__stdin_FILE}},
 	{._file = 1, ._flag = A_IOWRT, ._unused1 = {0, 0, 0, (long)&__stdout_FILE}},
 	{._file = 2, ._flag = A_IOWRT, ._unused1 = {0, 0, 0, (long)&__stderr_FILE}},
 };
+#else
+/* AIX's 32-bit FILE (sysroot/abi/abi32.md "FILE": 32 bytes, measured; the
+ * field ORDER differs from 64-bit). No field is unused, so the musl stream
+ * behind an AIX FILE lives in a side table instead of an in-FILE slot. The
+ * table is populated for _iob at start-up (start() -> __aix_stdio_init,
+ * before main) and for heap FILEs by wrap()/fclose. IOMAX bounds the number
+ * of simultaneously open AIX FILEs; *(assumed)* sufficient (M5 task 3). */
+struct __aix_FILE {
+	unsigned char *_ptr;       /* 0 */
+	int _cnt;                  /* 4 */
+	unsigned char *_base;      /* 8 */
+	unsigned char *_bufendp;   /* 12 */
+	short _flag;               /* 16 */
+	short _file;               /* 18 */
+	int __stdioid;             /* 20 */
+	char *__newbase;           /* 24 */
+	void *_lock;               /* 28 */
+};
+_Static_assert(sizeof(struct __aix_FILE) == 32, "AIX FILE size (32-bit)");
+_Static_assert(__builtin_offsetof(struct __aix_FILE, _cnt) == 4, "_cnt");
+_Static_assert(__builtin_offsetof(struct __aix_FILE, _flag) == 16, "_flag");
+_Static_assert(__builtin_offsetof(struct __aix_FILE, _file) == 18, "_file");
+
+#define IOMAX 256
+static struct __aix_FILE *iom_a[IOMAX];
+static FILE *iom_m[IOMAX];
+static int iom_n;
+
+static FILE *iom_find(struct __aix_FILE *a)
+{
+	for (int i = 0; i < iom_n; i++)
+		if (iom_a[i] == a)
+			return iom_m[i];
+	return 0;
+}
+
+static void iom_put(struct __aix_FILE *a, FILE *m)
+{
+	for (int i = 0; i < iom_n; i++)
+		if (iom_a[i] == a) {
+			iom_m[i] = m;
+			return;
+		}
+	if (iom_n < IOMAX) {
+		iom_a[iom_n] = a;
+		iom_m[iom_n] = m;
+		iom_n++;
+	}
+}
+
+static void iom_del(struct __aix_FILE *a)
+{
+	for (int i = 0; i < iom_n; i++)
+		if (iom_a[i] == a) {
+			iom_a[i] = iom_a[--iom_n];
+			iom_m[i] = iom_m[iom_n];
+			return;
+		}
+}
+
+#define SLOT_GET(a) iom_find(a)
+#define SLOT_PUT(a, m) iom_put(a, m)
+#define SLOT_DEL(a) iom_del(a)
+struct __aix_FILE _iob[16] = {
+	{._file = 0, ._flag = A_IOREAD},
+	{._file = 1, ._flag = A_IOWRT},
+	{._file = 2, ._flag = A_IOWRT},
+};
+#endif
 /* AIX exports these static buffers for stdin/stdout; programs never need them. */
 unsigned char _sibuf[BUFSIZ], _sobuf[BUFSIZ];
 
+#ifdef __64BIT__
 hidden void __aix_stdio_init(void) {}
+#else
+hidden void __aix_stdio_init(void)
+{
+	iom_put(&_iob[0], &__stdin_FILE);
+	iom_put(&_iob[1], &__stdout_FILE);
+	iom_put(&_iob[2], &__stderr_FILE);
+}
+#endif
 
 static FILE *in(FILE *f)
 {
 	struct __aix_FILE *a = (void *)f;
 	if (!a)
 		return 0;
-	FILE *m = (FILE *)SLOT(a);
+	FILE *m = SLOT_GET(a);
 	if (a->_flag & A_IOERR)
 		m->flags |= F_ERR;   /* set by the program (e.g. gnulib fseterr) */
 	return m;
@@ -78,7 +161,7 @@ static FILE *in(FILE *f)
 static void out(FILE *f)
 {
 	struct __aix_FILE *a = (void *)f;
-	FILE *m = (FILE *)SLOT(a);
+	FILE *m = SLOT_GET(a);
 	if (!m)
 		return;
 	a->_cnt = 0;
@@ -97,7 +180,7 @@ static FILE *wrap(FILE *m, const char *mode)
 		errno = ENOMEM;
 		return 0;
 	}
-	SLOT(a) = (long)m;
+	SLOT_PUT(a, m);
 	a->_flag = mode && (mode[0] == 'r' ? !strchr(mode, '+') : 0) ? A_IOREAD
 		   : mode && strchr(mode, '+') ? A_IORW : A_IOWRT;
 	out((FILE *)a);
@@ -107,6 +190,7 @@ static FILE *wrap(FILE *m, const char *mode)
 static void unwrap(FILE *f)
 {
 	struct __aix_FILE *a = (void *)f;
+	SLOT_DEL(a);
 	if (a < _iob || a >= _iob + 16)
 		free(a);
 	else
@@ -150,7 +234,7 @@ FILE *freopen(const char *p, const char *mo, FILE *f)
 		unwrap(f);
 		return 0;
 	}
-	SLOT((struct __aix_FILE *)f) = (long)m;
+	SLOT_PUT((struct __aix_FILE *)f, m);
 	out(f);
 	return f;
 }

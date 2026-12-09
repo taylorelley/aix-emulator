@@ -23,6 +23,7 @@ mkdir -p "$dst/arch"
 cp -a "$m/include" "$dst/include"
 cp -a "$m/arch/generic" "$dst/arch/generic"
 cp -a "$m/arch/powerpc64" "$dst/arch/powerpc64"   # closest musl arch: big-endian-capable LP64 PowerPC
+cp -a "$m/arch/powerpc" "$dst/arch/powerpc"       # 32-bit counterpart (M5): reference for the aix32 arch layer
 mkdir -p "$dst/tools" && cp "$m/tools/mkalltypes.sed" "$dst/tools/"
 cp "$m/COPYRIGHT" "$m/VERSION" "$dst/"
 # Sources needed for libm (src/math, its internal headers, powerpc64 overrides).

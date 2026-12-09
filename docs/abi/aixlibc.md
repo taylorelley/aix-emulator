@@ -419,13 +419,86 @@ Runtime-printed `dlerror` texts are recorded as observed.
   afterwards).
 - **Ruling (rounds 2–3):** the system-loader-entry route and the `kload`
   route are both rejected; aixlibc implements the loader API itself — a
-  mini-loader (module parse/map/relocations/constructors) with its own
-  loader block keeping the documented shape (15 descriptors, version
-  byte 4) but its own calling convention, since M2 owns both sides. Copy
-  the errno semantics: loader calls leave errno untouched on success.
+  mini-loader (module parse/map/relocations/constructors) in aixlibc.
+  Copy the errno semantics: loader calls leave errno untouched on success.
   (Sources: kload-probes-report §6 and blockcall-report §6; probes
   tests/aixemu/progs/kload.c and tests/aixemu/progs/kblock-call.c,
-  VM-verified.)
+  VM-verified.) The ruling's "own loader block keeping the documented
+  shape" was NOT needed in the end: the guest mini-loader binds a loaded
+  module's imports itself (running-libc self-export binding, below), so
+  no loader-block callbacks were added on either side and aixemu is
+  unchanged.
+
+### Implementation status (M2, 2026-12-09; VM-verified)
+
+aixlibc now implements the full API over its own mini-loader
+(`libc/src/aix/loader.c` + `loader.h`; the core's private interface is
+`__aix_loader_open/sym/info/close/data_base` + `open_plain/live/slot_drop`
+in `libc/private.exports`):
+
+- **API set** (all eight in AIX's export list, exported by
+  libc.a(shr_64.o)): `dlopen/dlsym/dlclose/dlerror` (from `<dlfcn.h>`),
+  `loadquery` (from `<sys/ldr.h>`), and `load/loadbind/unload` —
+  **no open header declares the last three**; their prototypes are the
+  AIX 7.2 Technical Reference forms recorded in kloader-dl.c
+  (`void *load(const char*, unsigned, const char*)`,
+  `int loadbind(int, void*, void*)`, `int unload(void*)`), marked
+  *(assumed)* in the code. LibraryPath is accepted and ignored (the
+  oracle never exercises path search; dependencies resolve relative to
+  the cwd).
+- **Oracle verification**: kloader-dl's 13/13 contract set reproduces
+  under aixemu AND on the VM with our libs (handles small-int + new per
+  call, constructors run on dlopen, dlerror one-shot + the recorded
+  catalog/strerror/"Function not implemented (<name>)" patterns, errno
+  ENOENT 2 / EACCES 13 / EINVAL 22, load's L_LOADMEMBER 0x100 + DATA-base
+  return + idempotence + errno-untouched-on-success, loadbind/unload,
+  loadquery sees the module). dlsym returns the descriptor address
+  (dataorg+8 for functions — the fnptr-is-descriptor convention,
+  docs/abi/aixemu.md).
+- **Contract status after VM verification** (kmodref + kmod2 probes,
+  .superagent/sdd/2026-12-09-dlopen-loader/m2-vm-results.md):
+  - fini-on-dlclose **VERIFIED on the VM** — the dtor runs when the last
+    reference goes (IBM refcount parity: two handles of one module → the
+    dtor runs once, on the last close).
+  - handle-reuse-after-close **VERIFIED** — both libcs reuse the handle
+    value (ours: lowest free slot).
+  - refcount IBM-parity **VERIFIED** — module identity = canonicalized
+    path (realpath) + member; one handle = one reference; plain and
+    member opens are distinct identities; load()'s reference is held by
+    the module table (the load cache IS the table).
+  - errno-untouched-on-success **VERIFIED** (stale errno after successful
+    load, as observed for IBM).
+- **loadquery scope divergence (ruled):** our list holds the modules the
+  mini-loader loaded (dlopen and load), identity-deduped — one record
+  per module. The system-loaded modules (libc.a, libiconv.a, locale
+  modules...) and the main program are not reproducible from guest code
+  (the loader block carries no module info). The kloader-dl gate
+  ("loadquery sees libgreet") passes. An empty list is just the
+  next-word 0 — ambiguous with a one-record list by the chain format
+  alone, so probes must zero their buffer before querying (kmodref
+  does).
+- **Recorded limitations (v1):**
+  - `/unix` imports of a loaded module stay unresolved: guest code has
+    no /unix symbol table. The libc chain works (a loaded module's
+    libc.a imports bind to the RUNNING libc's own exports — a
+    link-time-generated self-export table, `self_export` in loader.c;
+    no second mapping, no duplicated state), so printf-style chains
+    through the running, already-bound libc are fine; a loaded module
+    calling a kernel function DIRECTLY would still fault.
+  - Not fully thread-safe: registry/table mutations are __lock-guarded,
+    but module loading runs outside the lock — two concurrent opens of
+    the SAME module may double-load (the single-threaded API contract
+    covers current usage; a reentrant init entry sees the registered
+    module).
+  - **AIX's libc.a does not export plain `strcmp`** (only millicode
+    ___strcmp64; docs/abi/crt0-64.md): kit-clang programs calling
+    strcmp with runtime args emit an import that cannot resolve from a
+    faithful libc.a. Probes/tests hand-roll equality instead.
+  - Constructor verification needs -O0 modules: clang drops unused
+    static constructors at -O1+ and constant-folds simple ones — the
+    "init=42" observation in libgreet (-O2) was a compile-time constant,
+    not evidence the ctor ran (the oracle's inference was unsound; real
+    ctor/dtor evidence is the -O0 kmod2/kmod3 modules, VM-verified).
 
 ## Atomicity: lwarx/stwcx. reservations
 

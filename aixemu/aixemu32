@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run a 32-bit AIX program on Linux:  aixemu/aixemu32 [--lib DIR]... PROGRAM [ARG]...
+# The 32-bit counterpart of aixemu/aixemu: runs the program under qemu-ppc +
+# aixemu32-loader (ruling 1). AIXEMU_LIB defaults to build/libc32 (the open
+# 32-bit libc); point it elsewhere (e.g. a 32-bit AIX library set) as needed.
+# A 64-bit (0x01F7) program is handed back to the 64-bit aixemu (qemu-ppc64 +
+# aixemu-loader) by the loader's width dispatch -- see aixemu/main.c.
+# -B 0x10000000 is the 32-bit guest base (page 0 + kernel millicode mapping);
+# the loader's own text is linked at 0x100000, below the guest .text at
+# 0x10000100, so they do not collide.
+# AIXEMU_TRACE=1 / AIXEMU_STRICT=1 as for aixemu/aixemu.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+root=$(dirname "$here")
+qemu32=${AIXEMU_QEMU32:-$root/build/qemu-aix/dist/bin/qemu-ppc}
+loader32=${AIXEMU_LOADER32:-$root/build/aixemu/aixemu32-loader}
+qemu=${AIXEMU_QEMU:-$root/build/qemu-aix/dist/bin/qemu-ppc64}
+loader=${AIXEMU_LOADER:-$root/build/aixemu/aixemu-loader}
+lib=${AIXEMU_LIB:-$root/build/libc32}
+export AIXEMU_ROOT=${AIXEMU_ROOT-$root/private/aixroot}
+[ -x "$loader32" ] || "$here/build.sh" >/dev/null || exit 1
+[ -x "$qemu32" ] || { echo "aixemu32: $qemu32 missing (vm/build-qemu.sh builds it)" >&2; exit 1; }
+export AIXEMU_QEMU="$qemu" AIXEMU_LOADER="$loader"
+export AIXEMU_QEMU32="$qemu32" AIXEMU_LOADER32="$loader32" AIXEMU_LIB="$lib"
+exec env LANG="${AIXEMU_LANG:-C}" LC_ALL= "$qemu32" -B 0x10000000 "$loader32" --lib "$lib" "$@"

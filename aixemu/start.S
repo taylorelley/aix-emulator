@@ -1,6 +1,11 @@
 /* aixemu: entry point, handoff to an AIX program, kernel-call stub.
- * Linux ppc64 big-endian, ELFv1 (function descriptors in .opd). */
+ * 64-bit: Linux ppc64 big-endian, ELFv1 (function descriptors in .opd).
+ * 32-bit: Linux ppc32 big-endian, System V (plain functions, no .opd). The
+ *         AIX guest uses 32-bit function descriptors {fn, toc, env}; the
+ *         stubs below bridge the guest's descriptor calls to the loader's
+ *         plain C code (kernel.c is built -fno-pic, so it needs no TOC). */
 
+#ifdef __powerpc64__
 	.section .opd,"aw"
 	.align 3
 	.globl _start
@@ -126,3 +131,74 @@ aixemu_clone:
 	ld	31,248(3)
 	ld	3,24(3)
 	bctr
+
+#else /* !__powerpc64__ -- Linux ppc32 (System V), run under qemu-ppc (aixemu32).
+ *
+ * The loader's own code is plain ppc32 (-fno-pic: absolute addressing, no
+ * TOC). The AIX guest uses 32-bit function descriptors {fn, toc, env}; the
+ * stubs below bridge the guest's descriptor calls to the loader's C code.
+ * Measured facts: the guest __start descriptor (docs/abi, crt0_32) takes
+ * argc/argv/envp in r3/r4/r5; a ppc32 stack argument sits at 8(r1) at the
+ * call; the 32-bit kernel millicode addresses are in kernel.c. */
+
+	.text
+/* Linux entry: r1 -> argc, argv..., 0, envp..., 0, auxv (32-bit words). */
+	.globl _start
+_start:
+	mr	3,1		/* r3 = stack pointer (aixemu_main's sp) */
+	rlwinm	1,1,0,0,27	/* align sp to 16 */
+	li	0,0
+	stwu	0,-48(1)	/* scratch frame */
+	bl	aixemu_main
+	nop
+	li	0,234		/* exit_group(r3) */
+	sc
+
+/* aixemu_enter(desc, argc, argv, envp, ctx, init): start a 32-bit AIX
+ * program at its __start function descriptor {fn, toc, env}. ctx/init are
+ * unused at 32-bit (the 32-bit crt0 makes no loader-context store).
+ * __start does not return (it calls exit). */
+	.globl aixemu_enter
+aixemu_enter:
+	lwz	0,0(3)		/* r0 = desc->fn (code) */
+	lwz	2,4(3)		/* r2 = desc->toc */
+	mr	3,4		/* r3 = argc */
+	mr	4,5		/* r4 = argv */
+	mr	5,6		/* r5 = envp */
+	mtctr	0
+	bctrl			/* call desc->fn with r2 = toc */
+	li	0,234		/* (unreachable: __start calls exit) */
+	sc
+
+/* Kernel-call stub: every /unix function import is bound to a descriptor
+ * {aixemu_kstub_code, &sinfo[i], 0}; the guest's descriptor call sets
+ * r2 = &sinfo[i] and branches here. sinfo = {idx, toc}; idx is passed to
+ * aixemu_kcall as its 9th argument -- the ppc32 stack-argument slot at 8(r1)
+ * -- so concurrent threads do not share state. The loader is -fno-pic, so
+ * aixemu_kcall needs no TOC; the guest restores its own r2 after the call. */
+	.globl aixemu_kstub_code
+aixemu_kstub_code:
+	mflr	0
+	stwu	1,-32(1)	/* frame */
+	stw	0,24(1)		/* save LR at 24(r1) (clear of the arg slot) */
+	lwz	0,0(2)		/* r0 = sinfo->idx */
+	stw	0,8(1)		/* 9th argument: idx at 8(r1) */
+	bl	aixemu_kcall
+	nop
+	lwz	0,24(1)		/* reload LR */
+	addi	1,1,32
+	mtlr	0
+	blr
+
+/* aixemu_clone(flags, stack, ctx, ptid): 32-bit thread creation. The 32-bit
+ * AIX tstate/register-context layout is NOT measured (the kit has no 32-bit
+ * libpthreads, and the M5 gate programs are single-threaded), so this is
+ * deliberately deferred: it fails cleanly (-1) rather than restoring a
+ * context from an unknown layout. The 64-bit clone above uses the measured
+ * struct __context64. A 32-bit pthreads gate must measure the layout first. */
+	.globl aixemu_clone
+aixemu_clone:
+	li	3,-1
+	blr
+
+#endif /* __powerpc64__ */

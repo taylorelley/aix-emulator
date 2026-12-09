@@ -191,11 +191,19 @@ static const struct kimpl kimpls[] = {
 
 /* ---------------------------------------------------------------- stubs */
 #define MAXK 2048
+/* The guest calls each /unix function import through a function descriptor
+ * {fn, toc, env} the loader supplies, and the stub reads its index back out
+ * of sinfo. Both are read at the *guest's* word width, which equals this
+ * loader's (a 64-bit loader runs 64-bit guests, a 32-bit loader 32-bit
+ * guests). u64 is 8 bytes at both widths, so a 32-bit guest would read the
+ * high (zero) half of a big-endian u64 as the descriptor's first field; the
+ * host word (unsigned long: 8 bytes at 64-bit -- identical to u64 there --
+ * 4 at 32-bit) is the correct width on both. */
 struct stubinfo {
-	u64 idx, toc;
+	unsigned long idx, toc;
 };
 static struct stubinfo sinfo[MAXK];
-static u64 sdesc[MAXK][3];
+static unsigned long sdesc[MAXK][3];
 static const char *snames[MAXK];
 static void *sfn[MAXK];
 static u64 scount[MAXK];
@@ -220,8 +228,8 @@ static u64 stub_for(const char *name)
 	snames[i] = name;
 	sinfo[i].idx = i;
 	sinfo[i].toc = loader_toc();
-	sdesc[i][0] = (u64)aixemu_kstub_code;
-	sdesc[i][1] = (u64)&sinfo[i];
+	sdesc[i][0] = (unsigned long)aixemu_kstub_code;
+	sdesc[i][1] = (unsigned long)&sinfo[i];
 	sdesc[i][2] = 0;
 	for (size_t k = 0; k < sizeof kimpls / sizeof kimpls[0]; k++)
 		if (!strcmp(kimpls[k].name, name))
@@ -233,7 +241,7 @@ static u64 stub_for(const char *name)
 	return (u64)sdesc[i];
 }
 
-long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, u64 i)
+long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, long i)
 {
 	scount[i]++;
 	if (!sfn[i]) {
@@ -330,6 +338,7 @@ static char *mc_strstr(const char *h, const char *n)
 	return NULL;
 }
 
+#if __SIZEOF_LONG__ == 8
 static void put_jump(u32 *at, void *fn)
 {
 	u64 e = ((u64 *)fn)[0]; /* code entry from the ELFv1 descriptor */
@@ -341,6 +350,20 @@ static void put_jump(u32 *at, void *fn)
 	at[5] = 0x7d8903a6;                            /* mtctr r12 */
 	at[6] = 0x4e800420;                            /* bctr */
 }
+#else
+/* 32-bit: the loader's C functions are plain (no ELFv1 descriptor), so the
+ * trampoline loads the 32-bit code address directly: lis/ori r12, mtctr, bctr.
+ * It does not touch r2 (the guest's TOC, which the millicode call expects
+ * preserved). */
+static void put_jump(u32 *at, void *fn)
+{
+	u32 e = (u32)(size_t)fn;
+	at[0] = 0x3d800000 | (e >> 16 & 0xffff); /* lis  r12,e@highest */
+	at[1] = 0x618c0000 | (e & 0xffff);       /* ori  r12,r12,e@lower */
+	at[2] = 0x7d8903a6;                      /* mtctr r12 */
+	at[3] = 0x4e800420;                      /* bctr */
+}
+#endif
 
 static void setup_millicode(void)
 {
@@ -355,6 +378,7 @@ static void setup_millicode(void)
 	u32 *w = (u32 *)low;
 	for (u64 a = 0x8000; a < 0x12000; a += 4)
 		w[a / 4] = 0x7fe00008; /* trap */
+#if __SIZEOF_LONG__ == 8
 	static const struct {
 		u32 addr;
 		void *fn;
@@ -362,11 +386,25 @@ static void setup_millicode(void)
 		{0xd200, mc_memcmp}, {0xd600, mc_strstr}, {0xda00, mc_memccpy}, {0xde00, mc_strcmp},
 		{0xe808, mc_memset}, {0xee00, mc_strlen}, {0xf400, mc_memmove}, {0xfe00, mc_strcpy},
 	};
+	const u32 bzero = 0xe800; /* ___bzero64: 8 bytes before ___memset64 */
+	static const u32 noops[] = {0x8000, 0x8780, 0x8980, 0x8a00};
+#else
+	/* 32-bit kernel millicode -- the XO absolute addresses measured from the
+	 * 32-bit libc.a(shr.o) export list (sysroot/libs/libc.a/shr.o.exports). */
+	static const struct {
+		u32 addr;
+		void *fn;
+	} jumps[] = {
+		{0xd000, mc_memcmp}, {0xd400, mc_strstr}, {0xd800, mc_memccpy}, {0xdc00, mc_strcmp},
+		{0xe008, mc_memset}, {0xe600, mc_strlen}, {0xf000, mc_memmove}, {0xfc00, mc_strcpy},
+	};
+	const u32 bzero = 0xe000; /* ___bzero: 8 bytes before ___memset */
+	static const u32 noops[] = {0x8000, 0x8800, 0x8980, 0x8a00};
+#endif
 	for (size_t i = 0; i < sizeof jumps / sizeof jumps[0]; i++)
 		put_jump(&w[jumps[i].addr / 4], jumps[i].fn);
-	w[0xe800 / 4] = 0x7c852378; /* ___bzero64: mr r5,r4 */
-	w[0xe804 / 4] = 0x38800000; /*             li r4,0; falls into ___memset64 */
-	static const u32 noops[] = {0x8000, 0x8780, 0x8980, 0x8a00};
+	w[bzero / 4] = 0x7c852378; /* ___bzero: mr r5,r4 */
+	w[bzero / 4 + 1] = 0x38800000; /*         li r4,0; falls into ___memset */
 	for (size_t i = 0; i < sizeof noops / sizeof noops[0]; i++) {
 		w[noops[i] / 4] = 0x38600000;     /* li r3,0 */
 		w[noops[i] / 4 + 1] = 0x4e800020; /* blr */

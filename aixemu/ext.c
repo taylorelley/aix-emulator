@@ -202,22 +202,23 @@ static long k_utimensat(long d, long p, long ts, long f)
 static long k_setgroups(long n, long l) { return kret(lsys2(SYS_setgroups_, n, l)); }
 static long k_sync(void) { lsys0(SYS_sync_); return 0; }
 
-/* ---- signal state: sigsuspend/sigpending use the AIX sigset layout
- * (signal s is bit s-1 of word 0); sigaltstack's stack_t is
+/* ---- signal state: sigsuspend/sigpending convert the AIX sigset to the
+ * kernel's 8-byte set (see proc.c); sigaltstack's stack_t is
  * {void *ss_sp; size_t ss_size; int ss_flags} as on Linux. */
-u64 aixemu_set_a2l(const u64 *aset);
-void aixemu_set_l2a(u64 l, u64 *aset);
+void aixemu_set_a2l(const void *aset, void *lset);
+void aixemu_set_l2a(const void *lset, void *aset);
 static long k_sigsuspend(long set)
 {
-	u64 l = aixemu_set_a2l((u64 *)set);
-	return kret(lsys2(SYS_rt_sigsuspend_, &l, 8));
+	u32 l[2] = {0, 0};	/* the kernel sigset: 8 bytes at both widths */
+	aixemu_set_a2l((const void *)set, l);
+	return kret(lsys2(SYS_rt_sigsuspend_, l, 8));
 }
 static long k_sigpending(long set)
 {
-	u64 l = 0;
-	long r = lsys2(SYS_rt_sigpending_, &l, 8);
+	u32 l[2] = {0, 0};
+	long r = lsys2(SYS_rt_sigpending_, l, 8);
 	if (r >= 0)
-		aixemu_set_l2a(l, (u64 *)set);
+		aixemu_set_l2a(l, (void *)set);
 	return kret(r);
 }
 static long k_sigaltstack(long ss, long old)

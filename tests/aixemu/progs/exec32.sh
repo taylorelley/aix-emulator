@@ -90,12 +90,14 @@ build k32cfg  "$progs/k32cfg.c"  -Wl,-bI:"$progs/k32cfg.imp"
 build k32kcall "$progs/k32kcall.c" -Wl,-bI:"$progs/k32kcall.imp"
 build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
 build k32fs   "$progs/k32fs.c"
+build k32sig  "$progs/k32sig.c"
 
 run hello    "hello from a Linux-linked AIX binary" 0
 run k32sys   "k32sys: done"  0
 run k32cfg   "k32cfg: done"  0
 run k32kcall "k32kcall: done" 0
 run k32kload "k32kload: done" 0
+run k32sig   "k32sig: done"  0
 
 # k32fs needs real files: a file of a known size and a directory holding it.
 mkdir "$work/d"

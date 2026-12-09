@@ -27,26 +27,85 @@ static int l2a(long s)
 	return s > 0 && s <= 64 ? l2a_tab[s] : 0;
 }
 
-static u64 set_a2l(const u64 *aset)
+/* ---- sigsets ----
+ * AIX sigset_t: 64-bit is four unsigned longs with signal s at bit s-1 of
+ * word 0; 32-bit is {unsigned losigs, hisigs} -- signal s at bit (s-1)%32 of
+ * word (s-1)/32 (AIX sys/signal.h's SIGADDSET32; sysroot/abi/abi32 measures
+ * sigset_t as 8 bytes). Reading a 32-bit set as ONE 64-bit quantity reads the
+ * HIGH word's bits as if they were the low word's, so a mask holding SIGUSR1
+ * comes back empty.
+ *
+ * The kernel-side set is EIGHT bytes at BOTH widths: qemu-ppc's target sigset
+ * is TARGET_NSIG/TARGET_ABI_BITS words -- one 64-bit word on ppc64, two 32-bit
+ * words on ppc32 -- and rt_sigaction/rt_sigprocmask/rt_sigpending/
+ * rt_sigsuspend all reject any sigsetsize other than sizeof(target_sigset_t).
+ * The accessors below hide the difference; a set is always 8 bytes. */
+#if __SIZEOF_LONG__ == 8
+#define KSET_WORDS 1
+typedef u64 setword;
+static int set_bit(const setword *s, int sig) { return (s[0] >> (sig - 1)) & 1; }
+static void set_or(setword *s, int sig) { s[0] |= (setword)1 << (sig - 1); }
+#else
+#define KSET_WORDS 2
+typedef u32 setword;
+static int set_bit(const setword *s, int sig) { return (s[(sig - 1) / 32] >> ((sig - 1) % 32)) & 1; }
+static void set_or(setword *s, int sig) { s[(sig - 1) / 32] |= (setword)1 << ((sig - 1) % 32); }
+#endif
+
+static void set_zero(setword *s)
 {
-	u64 l = 0;
-	for (int a = 1; a <= 64; a++)
-		if ((aset[0] >> (a - 1) & 1) && a2l(a))
-			l |= 1UL << (a2l(a) - 1);
-	return l;
+	s[0] = 0;
+#if KSET_WORDS > 1
+	s[1] = 0;
+#endif
 }
 
-static void set_l2a(u64 l, u64 *aset)
+/* The AIX side: 64-bit packs signals 1..64 into word 0 of a 32-byte set;
+ * 32-bit is the same two-word rule as the kernel set. */
+static int aix_bit(const u8 *set, int sig)
 {
-	aset[0] = aset[1] = aset[2] = aset[3] = 0;
+	if (sig < 1 || sig > 64)
+		return 0;
+#if __SIZEOF_LONG__ == 8
+	return (*(const u64 *)set >> (sig - 1)) & 1;
+#else
+	return (*(const u32 *)(set + ((sig - 1) / 32) * 4) >> ((sig - 1) % 32)) & 1;
+#endif
+}
+
+static void aix_or(u8 *set, int sig)
+{
+#if __SIZEOF_LONG__ == 8
+	*(u64 *)set |= (u64)1 << (sig - 1);
+#else
+	*(u32 *)(set + ((sig - 1) / 32) * 4) |= (u32)1 << ((sig - 1) % 32);
+#endif
+}
+
+/* AIX sigset -> kernel sigset (8 bytes), and back. */
+static void set_a2l(const u8 *aset, setword *lset)
+{
+	set_zero(lset);
+	for (int a = 1; a <= 64; a++)
+		if (aix_bit(aset, a) && a2l(a))
+			set_or(lset, a2l(a));
+}
+
+static void set_l2a(const u8 *lset, u8 *aset)
+{
+#if __SIZEOF_LONG__ == 8
+	memset(aset, 0, 32);
+#else
+	memset(aset, 0, 8);
+#endif
 	for (int s = 1; s <= 64; s++)
-		if ((l >> (s - 1) & 1) && l2a(s))
-			aset[0] |= 1UL << (l2a(s) - 1);
+		if (set_bit((const setword *)lset, s) && l2a(s))
+			aix_or(aset, l2a(s));
 }
 
 u64 aixemu_sig_a2l(long sig) { return a2l(sig); }
-u64 aixemu_set_a2l(const u64 *aset) { return set_a2l(aset); }
-void aixemu_set_l2a(u64 l, u64 *aset) { set_l2a(l, aset); }
+void aixemu_set_a2l(const void *aset, void *lset) { set_a2l(aset, lset); }
+void aixemu_set_l2a(const void *lset, void *aset) { set_l2a(lset, aset); }
 
 /* ---- handlers ---- */
 static u64 handler[65], hflags[65], hmask[65];
@@ -88,8 +147,61 @@ static u64 flags_a2l(u64 f)
 	return l;
 }
 
-/* _sigaction(sig, act, oact): AIX struct sigaction {handler @0, sigset_t
- * sa_mask @8 (32 bytes), int sa_flags @40}, 48 bytes. */
+/* _sigaction(sig, act, oact): AIX struct sigaction {handler, sigset_t sa_mask,
+ * int sa_flags}. 64-bit: handler @0 (8), sa_mask @8 (32), sa_flags @40 -- 48
+ * bytes. 32-bit: handler @0 (4), sa_mask @4 (8), sa_flags @12 -- 16 bytes (AIX
+ * sys/signal.h's struct sigaction32). */
+#if __SIZEOF_LONG__ == 8
+#define SA_SIZE 48
+#define SA_MASK_OFF 8
+#define SA_FLAGS_OFF 40
+#else
+#define SA_SIZE 16
+#define SA_MASK_OFF 4
+#define SA_FLAGS_OFF 12
+#endif
+
+/* The handler field is a word at 32-bit and a doubleword at 64-bit. */
+static u64 sa_handler_get(const u8 *p)
+{
+#if __SIZEOF_LONG__ == 8
+	return *(const u64 *)p;
+#else
+	return *(const u32 *)p;
+#endif
+}
+
+static void sa_handler_put(u8 *p, u64 h)
+{
+#if __SIZEOF_LONG__ == 8
+	*(u64 *)p = h;
+#else
+	*(u32 *)p = (u32)h;
+#endif
+}
+
+/* sa_mask is 8 bytes at both widths (32 at 64-bit, of which only word 0 --
+ * where AIX 64-bit keeps signals 1..64 -- is ever non-zero). At 32-bit the
+ * two words are losigs then hisigs, big-endian. */
+static u64 sa_mask_get(const u8 *p)
+{
+#if __SIZEOF_LONG__ == 8
+	return *(const u64 *)p;
+#else
+	return ((u64)(*(const u32 *)p) << 32) | (u32)(*(const u32 *)(p + 4));
+#endif
+}
+
+static void sa_mask_put(u8 *p, u64 m)
+{
+#if __SIZEOF_LONG__ == 8
+	*(u64 *)p = m;
+#else
+	*(u32 *)p = (u32)(m >> 32);
+	*(u32 *)(p + 4) = (u32)m;
+#endif
+}
+
 long k_sigaction(long sig, long act, long oact)
 {
 	int l = a2l(sig);
@@ -99,33 +211,42 @@ long k_sigaction(long sig, long act, long oact)
 	}
 	if (oact) {
 		u8 *o = (u8 *)oact;
-		memset(o, 0, 48);
-		*(u64 *)o = handler[sig];
-		*(u64 *)(o + 8) = hmask[sig];
-		*(i32 *)(o + 40) = (i32)hflags[sig];
+		memset(o, 0, SA_SIZE);
+		sa_handler_put(o, handler[sig]);
+		sa_mask_put(o + SA_MASK_OFF, hmask[sig]);
+		*(i32 *)(o + SA_FLAGS_OFF) = (i32)hflags[sig];
 	}
 	if (!act)
 		return 0;
 	u8 *a = (u8 *)act;
-	u64 h = *(u64 *)a, f = *(u32 *)(a + 40);
+	u64 h = sa_handler_get(a), f = *(u32 *)(a + SA_FLAGS_OFF);
 	handler[sig] = h;
 	hflags[sig] = f;
-	hmask[sig] = *(u64 *)(a + 8);
-	u64 lact[4] = {h <= 1 ? h : (u64)on_signal, (h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f),
-		       0, set_a2l((u64 *)(a + 8))};
+	hmask[sig] = sa_mask_get(a + SA_MASK_OFF);
+	setword lmask[KSET_WORDS];
+	set_a2l(a + SA_MASK_OFF, lmask);
+	/* qemu-ppc's struct target_sigaction is {handler, sa_flags, sa_mask}: the
+	 * mask sits at +16, because powerpc defines no TARGET_SA_RESTORER (there
+	 * is no restorer slot between the flags and the mask). */
+	u64 lact[3] = {h <= 1 ? h : (u64)on_signal, (h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f), 0};
 	if (h > 1)
 		lact[1] &= ~0x80000000UL; /* SA_RESETHAND is emulated in on_signal */
+	memcpy(&lact[2], lmask, sizeof lmask);
 	return kret(lsys4(SYS_rt_sigaction, l, lact, 0, 8));
 }
 
 long k_sigprocmask(long how, long set, long oset)
 {
-	u64 l = set ? set_a2l((u64 *)set) : 0, old = 0;
-	long r = lsys4(SYS_rt_sigprocmask, how, set ? &l : 0, &old, 8);
+	setword lset[KSET_WORDS], old[KSET_WORDS];
+	set_zero(lset);
+	set_zero(old);
+	if (set)
+		set_a2l((const u8 *)set, lset);
+	long r = lsys4(SYS_rt_sigprocmask, how, set ? lset : 0, old, 8);
 	if (r < 0)
 		return kret(r);
 	if (oset)
-		set_l2a(old, (u64 *)oset);
+		set_l2a((const u8 *)old, (u8 *)oset);
 	return 0;
 }
 

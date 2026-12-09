@@ -83,9 +83,11 @@
  *   SETUP-FAULT / SETUP-SKIP the public setup call failed / is unavailable
  *   BAD-DESC                 the table slot is not a readable descriptor
  *   SKIPPED                  index 10 (terminate-modules), by design
- * Exit codes: 0 = a verdict was printed; 2 = usage error; 90 = a fault
- * outside a recovery window (should not happen); 92 = the 10s self-alarm
- * fired (hang guard -- a misread entry must not be able to wedge the sweep).
+ * Exit codes: 0 = a verdict was printed and every check passed; 1 = a
+ * verdict was printed but at least one check failed (nfail > 0); 2 =
+ * usage error; 90 = a fault outside a recovery window (should not
+ * happen); 92 = the 10s self-alarm fired (hang guard -- a misread
+ * entry must not be able to wedge the sweep).
  *
  * No /unix imports are needed (no imp file): everything goes through the
  * block table and the public APIs.
@@ -94,7 +96,7 @@
  *   build/aixkit/bin/aix-cc -O1 -Wall tests/aixemu/progs/kblock-call.c \
  *       -o /tmp/kblock-call
  * Run on the AIX VM (probe and libgreet.a in the same directory):
- *   /tmp/kblock-call <entry 0..14, skip 10> <shape 0..7>
+ *   /tmp/kblock-call <entry 0..14, skip 10> <shape 0..11>
  * e.g. /tmp/kblock-call 0 5   (the documented +0=load entry, load shape)
  *      /tmp/kblock-call 0 7   (verify0: re-verify +0=load)
  *
@@ -423,13 +425,27 @@ static void *safe_dlsym(unsigned long handle, const char *name)
  * (already loaded after a load-family candidate) yields a handle; dlsym
  * "greet" and a contained call print the init= line: 42 proves the
  * constructor ran, 0 proves it did not. Observation only, never a verdict
- * input: it separates load from loadAndInit-like entries. */
+ * input: it separates load from loadAndInit-like entries. ctor_probe runs
+ * AFTER the candidate call, which may have damaged the loader state, so
+ * every public call here gets its own recovery window: a fault outside
+ * one would _exit(90) with no verdict printed. */
 static void ctor_probe(void)
 {
-	void *h = pub_dlopen("./libgreet.a(shr_64.o)");
+	void *h = 0;
+	faultsig = 0;
+	faultarmed = 1;
+	if (sigsetjmp(faultjb, 1) == 0) {
+		h = pub_dlopen("./libgreet.a(shr_64.o)");
+		faultarmed = 0;
+	} else {
+		faultarmed = 0;
+		obs("ctor probe: dlopen FAULTED (signal %d at %#lx)",
+		    faultsig, faultaddr);
+		return;
+	}
 	if (!h)
 		return; /* pub_dlopen already observed the failure */
-	void *g = dlsym(h, "greet");
+	void *g = safe_dlsym((unsigned long)h, "greet"); /* contained */
 	if (g) {
 		unsigned long r = 0;
 		int ok = call_symbol((unsigned long)g, "probe", &r);
@@ -445,7 +461,16 @@ static void ctor_probe(void)
 	} else {
 		obs("ctor probe: dlsym(h, \"greet\") = 0 errno=%d", errno);
 	}
-	dlclose(h);
+	faultsig = 0;
+	faultarmed = 1;
+	if (sigsetjmp(faultjb, 1) == 0) {
+		dlclose(h);
+		faultarmed = 0;
+	} else {
+		faultarmed = 0;
+		obs("ctor probe: dlclose FAULTED (signal %d at %#lx)",
+		    faultsig, faultaddr);
+	}
 }
 
 /* ---- shape implementations ---------------------------------------------
@@ -466,7 +491,7 @@ static const char *shape0(unsigned long desc)
 	    (unsigned)sizeof qbuf);
 	modlist pre;
 	dump_modules("pre", &pre);
-	int matched_cmd = -1, any_ret = 0, any_fault = 0;
+	int matched_cmd = -1, any_ret = 0, n_fault = 0;
 	for (int cmd = 1; cmd <= 8; cmd++) {
 		memset(qbuf, 0, sizeof qbuf);
 		*errno_cell() = 4242;
@@ -477,7 +502,7 @@ static const char *shape0(unsigned long desc)
 		if (!ok) {
 			obs("cmd %d: FAULT (signal %d at %#lx)", cmd,
 			    faultsig, faultaddr);
-			any_fault = 1;
+			n_fault++;
 			continue;
 		}
 		any_ret = 1;
@@ -510,7 +535,7 @@ static const char *shape0(unsigned long desc)
 	snprintf(vbuf, sizeof vbuf,
 		 "NO-MATCH (%d of 8 cmds faulted; no returned chain matches "
 		 "the public list)",
-		 any_fault ? 1 : 0);
+		 n_fault);
 	return vbuf;
 }
 
@@ -532,9 +557,15 @@ static const char *shape1(unsigned long desc)
 	if (!p_load)
 		return "SETUP-SKIP (load not provided)";
 	*errno_cell() = 4242;
-	unsigned long e = (unsigned long)
-	    ((void *(*)(const char *, unsigned, const char *))p_load)(path,
-							0x100, 0);
+	unsigned long e = 0;
+	if (!call_desc((unsigned long)p_load,
+		       (unsigned long)(unsigned long)path, 0x100, 0, &e)) {
+		snprintf(vbuf, sizeof vbuf,
+			 "SETUP-FAULT (public load faulted: signal %d at "
+			 "%#lx)",
+			 faultsig, faultaddr);
+		return vbuf;
+	}
 	if (!e) {
 		snprintf(vbuf, sizeof vbuf,
 			 "SETUP-FAULT (public load failed: e=0 errno=%d)",
@@ -680,9 +711,15 @@ static const char *shape4(unsigned long desc)
 	if (!p_load)
 		return "SETUP-SKIP (load not provided)";
 	*errno_cell() = 4242;
-	unsigned long e = (unsigned long)
-	    ((void *(*)(const char *, unsigned, const char *))p_load)(path,
-							0x100, 0);
+	unsigned long e = 0;
+	if (!call_desc((unsigned long)p_load,
+		       (unsigned long)(unsigned long)path, 0x100, 0, &e)) {
+		snprintf(vbuf, sizeof vbuf,
+			 "SETUP-FAULT (public load faulted: signal %d at "
+			 "%#lx)",
+			 faultsig, faultaddr);
+		return vbuf;
+	}
 	if (!e) {
 		snprintf(vbuf, sizeof vbuf,
 			 "SETUP-FAULT (public load failed: e=0 errno=%d)",
@@ -1169,17 +1206,20 @@ static const char *shape9(unsigned long desc)
 		}
 	}
 	/* Fake-descriptor / argument discriminators for THIS entry, with a
-	 * fault autopsy (is the fault address mapped? writable?). The r2=0
-	 * probe proved the early write target is exactly r2+0x400, and the
-	 * whole module region is read-only -- so the real caller must pass
-	 * an r2 outside the module. The block is writable: test r2=block
-	 * and r3=block variants (the docs: the +80 entry is called with
-	 * r3 = the block itself). */
+	 * fault autopsy (is the fault address mapped? writable?). The r2
+	 * discriminators (r2=0 -> fault at 0x400, r2=toc-0x400 -> fault at
+	 * toc) reproduce the proof that the early write target is exactly
+	 * r2+0x400, and the whole module region is read-only -- so the
+	 * real caller must pass an r2 outside the module. The block is
+	 * writable: test r2=block and r3=block variants (the docs: the +80
+	 * entry is called with r3 = the block itself). */
 	{
 		const char *path = "./libgreet.a(shr_64.o)";
 		char *blk = *(char **)((char *)&errno + 16);
 		unsigned long blockp = (unsigned long)(unsigned long)blk;
 		unsigned long fake_b[2] = { w[0], blockp };
+		unsigned long fake_z[2] = { w[0], 0 };
+		unsigned long fake_m[2] = { w[0], toc - 0x400 };
 		obs("errno cell=%p block=%p", (void *)&errno, (void *)blk);
 		struct {
 			unsigned long desc;
@@ -1194,6 +1234,18 @@ static const char *shape9(unsigned long desc)
 			  "fake{fn,block}, (path,0x100,0)" },
 			{ (unsigned long)fake_b, blockp,
 			  "fake{fn,block}, (block,0x100,0)" },
+			/* The write-target discriminators: r2=0 must fault
+			 * at 0x400 and r2=toc-0x400 must fault at toc --
+			 * the proof that the early write target is exactly
+			 * r2+0x400, reproducible from this deliverable. */
+			{ (unsigned long)fake_z,
+			  (unsigned long)(unsigned long)path,
+			  "fake{fn,0}, (path,0x100,0) -- expect FAULT at "
+			  "0x400 (r2+0x400)" },
+			{ (unsigned long)fake_m,
+			  (unsigned long)(unsigned long)path,
+			  "fake{fn,toc-0x400}, (path,0x100,0) -- expect "
+			  "FAULT at toc (r2+0x400)" },
 		};
 		for (unsigned i = 0; i < sizeof probes / sizeof probes[0];
 		     i++) {

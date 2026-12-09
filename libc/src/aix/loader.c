@@ -546,12 +546,17 @@ static struct lmod *find_in_tree(struct open_ctx *ctx, const char *spec)
 /* Unmap and free a whole open's module list. fini=1 runs the fini
  * entries first (in the modules' own code, before anything is unmapped).
  * Deps belong to the open and die with it *(assumed)*: the oracle's
- * unload leaves the module listed, but our deps have no other owner. */
+ * unload leaves the module listed, but our deps have no other owner.
+ * Broken modules (relocation failed) are skipped in the fini pass:
+ * their __rtinit descriptor slots may hold unrelocated link-time vaddrs
+ * (small integers), and calling one faults (reproduced by kmodload's
+ * libparent/libx fixture, 2026-12-09). */
 static void unload_tree(struct lmod *head, int fini)
 {
 	if (fini)
 		for (struct lmod *m = head; m; m = m->next)
-			run_rtinit(m, 1);
+			if (!m->broken)
+				run_rtinit(m, 1);
 	for (struct lmod *m = head; m;) {
 		struct lmod *n = m->next;
 		if (m->text_base)

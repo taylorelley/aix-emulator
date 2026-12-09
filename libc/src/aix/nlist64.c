@@ -14,9 +14,11 @@
  * program can use either nlist() or nlist64() to read either XCOFF32
  * or XCOFF64 object files." — the BSD reader shape. The caller's
  * array is NULL-n_name-terminated (measured from IBM's prologue: it
- * loads each entry's n_name and branches out on NULL); each named
- * entry is looked up in the file's symbol table and filled; _n_name
- * is the caller's (never modified).
+ * loads each entry's n_name and branches out on NULL); per the BSD
+ * convention some callers terminate with an empty name instead, so
+ * the walk also stops at an empty n_name (Task-6 review minor). Each
+ * named entry is looked up in the file's symbol table and filled;
+ * _n_name is the caller's (never modified).
  *
  * XCOFF layout facts — measured on an aixkit-built XCOFF64 object
  * (decoded field-for-field against aix-nm's output; the report records
@@ -203,9 +205,12 @@ int nlist64(const char *file, struct nlist64 *nl)
 		if (rd(fd, strtab, strsize) != 0)
 			goto out;
 	}
-	/* walk the caller's NULL-terminated array; a linear scan per name
-	 * (the debugger's use is a handful of names per call) */
-	for (struct nlist64 *q = nl; q->_n._n_name; q++) {
+	/* walk the caller's array until a NULL OR empty name — the BSD
+	 * nlist convention: some callers terminate with an empty-name
+	 * entry, and without the guard such a caller overruns the array
+	 * (Task-6 review minor); a linear scan per name (the debugger's
+	 * use is a handful of names per call) */
+	for (struct nlist64 *q = nl; q->_n._n_name && *q->_n._n_name; q++) {
 		q->n_value = 0;
 		q->n_scnum = 0;
 		q->_n_tylc._n_type = 0;

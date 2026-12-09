@@ -108,10 +108,13 @@ struct nlist64 {
 };
 int nlist64(const char *, struct nlist64 *);
 
-/* ---- the singleton stubs ---- */
+/* ---- the singleton stubs ----
+ * putpfileattr: guess-free void form / assumed signature — the
+ * Task-6 ruling (usersec.h's K&R form leaves the argument list
+ * unspecified; the 4-arg reading is unverified). */
 struct vfs_ent;
 int kleenup(void);
-int putpfileattr(char *, char *, void *, int);
+int putpfileattr(void);
 struct vfs_ent *getvfsbyname(char *);
 struct vfs_ent *getvfsbytype(int);
 int fshlpr_perror(void);
@@ -272,6 +275,15 @@ int main(void)
 	chk(nl[3].n_value == 0 && nl[3].n_scnum == 0 && nl[3].n_sclass == 0,
 	    "nlist64: unknown name zeroed");
 	chk(nl[4].n_value == -12345, "nlist64: NULL-name entry untouched");
+	/* empty-name termination (the BSD nlist convention — Task 6
+	 * minor): the walk stops at an empty-name entry too */
+	nl[0]._n._n_name = "alpha";
+	nl[1]._n._n_name = "";       /* the empty-name terminator */
+	nl[2]._n._n_name = "beta";   /* must stay untouched */
+	nl[2].n_value = -54321;
+	chk(nlist64(X64, nl) == 0 && nl[0].n_value == 0x1000,
+	    "nlist64: alpha found before the empty-name terminator");
+	chk(nl[2].n_value == -54321, "nlist64: walk stops at the empty-name entry");
 	chk(nlist64(0, nl) == -1 && errno != 0, "nlist64(NULL file) == -1");
 	chk(nlist64("/tmp/m3wave4-nosuch", nl) == -1, "nlist64(missing file) == -1");
 
@@ -290,7 +302,7 @@ int main(void)
 
 	/* ---- the singleton stubs ---- */
 	errno = 0; chk_enosys(kleenup(), "kleenup ENOSYS");
-	errno = 0; chk_enosys(putpfileattr("a", "b", 0, 0), "putpfileattr ENOSYS");
+	errno = 0; chk_enosys(putpfileattr(), "putpfileattr ENOSYS");
 	errno = 0;
 	chk(getvfsbyname("x") == 0 && errno == ENOSYS, "getvfsbyname NULL/ENOSYS");
 	errno = 0;

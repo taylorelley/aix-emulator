@@ -179,10 +179,11 @@ on the rest (the precise signal). 32-bit entry: 32 bytes.
 
 Under `qemu-ppc -cpu 604/740/750` via the width-dispatched `aixemu32`:
 hello + the k32 probes (k32sys/k32cfg/k32kcall/k32kload/k32sig/k32sa/
-k32str/k32strdf/k32priv/k32fs + root-overlay) + the kit-built 32-bit
-echo/head/cat equivalents all run to exit 0 (`tests/aixemu/progs/exec32.sh`,
-15 checks). **IBM's own `/usr/bin/{echo,head,cat}` (32-bit XCOFF) do NOT
-run under aixemu32**: SIGSEGV (signal 11, rc 139) shortly after the guest's
+k32stk/k32mipres/k32sj/k32sjrt/k32str/k32strdf/k32priv/k32fs +
+root-overlay) + the kit-built 32-bit echo/head/cat equivalents all run
+to exit 0 (`tests/aixemu/progs/exec32.sh`, 19 checks). **IBM's own
+`/usr/bin/{echo,head,cat}` (32-bit XCOFF) do NOT run under aixemu32**:
+SIGSEGV (signal 11, rc 139) shortly after the guest's
 first kernel call, before any output — not SIGILL, and `objdump -d` shows
 no isel. The fault is inside IBM's stdio/buffer path (`bge` looping a
 `stb` through a pointer loaded from `32(r28)`): a **libc/ABI-fidelity

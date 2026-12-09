@@ -65,7 +65,7 @@ under `umask 002` -- the `ls -l` check depends on it):
 |---|---|
 | `tools/check.sh` | all ok (ABI facts, runtime builds; needs `tools/build-libcxx.sh` first) |
 | `tests/aixemu/run.sh` | 22 PASS (7 IBM-binary checks need `private/`; the 15 32-bit checks need the 32-bit stack — `exec32.sh` SKIPs when it is absent) |
-| `tests/libc/run.sh` | 13 PASS (open libc; the 7 IBM-binary checks need `private/`) |
+| `tests/libc/run.sh` | 28 PASS (6 open-libc checks + the 22 chained from `tests/aixemu/run.sh`; the 7 IBM-binary checks need `private/`) |
 | `tests/aixemu/progs/exec32.sh` | 15 PASS (the 32-bit suite: hello + k32 probes + k32priv + the 32-bit tool equivalents; SKIPs unless `vm/build-qemu.sh` + `aixemu/build.sh` + `libc/build.sh --target=powerpc-ibm-aix` + `tools/mkkit.sh` have run — it is NOT in the CI build matrix, CI builds no emulator) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is

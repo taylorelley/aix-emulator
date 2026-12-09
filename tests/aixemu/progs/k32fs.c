@@ -28,11 +28,11 @@
 
 static int fail;
 
-/* strcmp/strcpy/memcpy/strcat are NOT in the open 32-bit libc.a(shr.o) export
- * surface (AIX exports them under their plain names; ours does not), so a
- * 32-bit guest that calls them fails to LINK. Local equivalents keep this
- * probe about the stat/dirent paths it exists to test -- see the task-5
- * report for the export-gap finding. */
+/* The plain string names (strcmp/strcpy/memcpy/strcat, and the rest of the
+ * 27-name set) ARE now in the open 32-bit libc.a(shr.o) export surface (M5
+ * task 5 pieces 3+4), so a 32-bit guest can call them through <string.h>.
+ * This probe keeps a local eq() only to stay about the stat/dirent paths it
+ * exists to test; swapping it for strcmp() is a trivial follow-up. */
 static int eq(const char *a, const char *b)
 {
 	while (*a && *a == *b) {

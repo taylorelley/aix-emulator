@@ -11,8 +11,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* strlen is in the open 32-bit libc's export surface; strcmp/strcpy/memcpy are
- * not (see the task-5 report), so no <string.h> calls here. */
+/* The plain string names are now in the open 32-bit libc's export surface (M5
+ * task 5 pieces 3+4); this probe still uses only strlen because it needs
+ * nothing more, not because the rest are missing. */
 extern unsigned long strlen(const char *);
 
 static void outs(const char *s)

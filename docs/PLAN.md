@@ -334,8 +334,8 @@ What shipped (tasks 0-6; facts in `docs/abi/abi32.md`, `docs/abi/crt0-32.md`,
   width-specific facts (sdesc/sinfo host words, sigset/sigaction layouts,
   the width-specific kernel `sa_mask` offset — +24 at 64-bit, +12 at 32-bit,
   stat/dirent/pread64 shapes), and the 32-bit startup assembly. The 32-bit
-  execution suite (`tests/aixemu/progs/exec32.sh`, 15 checks) is wired into
-  `tests/aixemu/run.sh` (22 PASS); it SKIPs when the 32-bit stack is not
+  execution suite (`tests/aixemu/progs/exec32.sh`, 19 checks) is wired into
+  `tests/aixemu/run.sh` (26 PASS); it SKIPs when the 32-bit stack is not
   built and is not in the CI build matrix.
 - **VM-native proof (task 6):** our shr.o loads and runs on real AIX under
   `LIBPATH` — strict discriminator (`k32priv`, imports `__aixlibc_*`
@@ -345,15 +345,28 @@ What shipped (tasks 0-6; facts in `docs/abi/abi32.md`, `docs/abi/crt0-32.md`,
 **Limits / findings (honest record):**
 
 - **The milestone goal — IBM's `/usr/bin/{echo,head,cat}` working under
-  `LIBPATH` on the VM — is NOT achieved.** The tools RUN natively with our
-  shr.o (no SIGSEGV — task 5's emulator-only SIGSEGV does not reproduce,
-  confirming ruling 1's prediction), but their output is wrong: a measured
-  `main`-argc fidelity gap (IBM's 32-bit crt0 + our shr.o → `main`'s argc =
-  the runtime address of our `__setjmp`; p_xargc/argv/envp correct; our crt0
-  + our shr.o correct). Fix-round candidate — `docs/abi/aixlibc.md` § Native
-  proof, HANDOFF TODO 6. Secondary: `catopen`/`nl_langinfo(_NL_LOCALE_NAME)`
-  returns "C" (catalog never found). Latent: the 32-bit AIX `__setjmp` stub
-  asm is 64-bit-only.
+  `LIBPATH` on the VM — is PARTIALLY achieved (fix round).** The tools RUN
+  natively with our shr.o (no SIGSEGV — task 5's emulator-only SIGSEGV does
+  not reproduce, confirming ruling 1's prediction), and the former
+  `main`-argc fidelity gap is FIXED: the 32-bit `__mod_init` path preserves
+  r3-r5, and the wrapper's 48-byte frame keeps its LR save inside it (a
+  32-byte frame stored the LR at the caller's r1+8 — `k32stk`/`k32mipres`
+  pin the contract, wired into `exec32.sh`; under IBM's crt0 + our shr.o
+  `p_xargc` and `main`'s argc agree). IBM `echo`/`head` produce correct
+  output and exit 0; IBM `cat` produces the CORRECT file bytes but exits
+  132 (SIGILL) after the output — a measured r13 corruption before
+  `exit()` (r13=3 at the 32-bit `a_crash()` in `exit()`), which falsifies
+  the M5-task-3 r13-as-thread-pointer assumption for IBM 32-bit binaries.
+  Two documented follow-ups (HANDOFF TODO 6): a DEEP one — deciding how
+  32-bit libc locates the current thread when r13 is not reserved is a
+  32-bit TP-ABI rework, NOT a bounded change; and a SMALL one —
+  `catopen`/`nl_langinfo(_NL_LOCALE_NAME)` returns "C" (catalog never
+  found; does not block the file output). The 32-bit AIX `__setjmp` stub
+  now has an implementation (`k32sj`/`k32sjrt` cover operations 0/2 +
+  longjmp), and the public 32-bit `fgetwc`/`getwc` wrappers restore WEOF
+  (a known NARROW fix: a valid U+FFFF is indistinguishable from the
+  truncated WEOF in the internal 16-bit result). The 64-bit path is
+  unchanged (`shr_64.o` byte-identical).
 - **Under aixemu32** the same IBM binaries SIGSEGV (libc/ABI fidelity, not
   codegen) — an emulator-path limit; the kit-built 32-bit echo/head/cat
   equivalents run to exit 0 there.

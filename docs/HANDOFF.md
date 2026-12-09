@@ -66,9 +66,9 @@ under `umask 002` -- the `ls -l` check depends on it):
 | Command | Expected |
 |---|---|
 | `tools/check.sh` | all ok (ABI facts, runtime builds; needs `tools/build-libcxx.sh` first) |
-| `tests/aixemu/run.sh` | 22 PASS (7 IBM-binary checks need `private/`; the 15 32-bit checks need the 32-bit stack — `exec32.sh` SKIPs when it is absent) |
-| `tests/libc/run.sh` | 28 PASS (6 open-libc checks + the 22 chained from `tests/aixemu/run.sh`; the 7 IBM-binary checks need `private/`) |
-| `tests/aixemu/progs/exec32.sh` | 15 PASS (the 32-bit suite: hello + k32 probes + k32priv + the 32-bit tool equivalents; SKIPs unless `vm/build-qemu.sh` + `aixemu/build.sh` + `libc/build.sh --target=powerpc-ibm-aix` + `tools/mkkit.sh` have run — it is NOT in the CI build matrix, CI builds no emulator) |
+| `tests/aixemu/run.sh` | 26 PASS (7 IBM-binary checks need `private/`; the 19 32-bit checks need the 32-bit stack — `exec32.sh` SKIPs when it is absent) |
+| `tests/libc/run.sh` | 32 PASS (6 open-libc checks + the 26 chained from `tests/aixemu/run.sh`; the 7 IBM-binary checks need `private/`) |
+| `tests/aixemu/progs/exec32.sh` | 19 PASS (the 32-bit suite: hello + k32 probes + k32priv + the 32-bit tool equivalents; SKIPs unless `vm/build-qemu.sh` + `aixemu/build.sh` + `libc/build.sh --target=powerpc-ibm-aix` + `tools/mkkit.sh` have run — it is NOT in the CI build matrix, CI builds no emulator) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is
 not in either repo. Reinstall it with `vm/README.md` and the ISOs, or copy
@@ -266,9 +266,9 @@ on TODO 2 (sockets).
       (0x01DF guests exec aixemu32). The `-mcpu=604` pre-isel Book-A
       baseline (task 5) is what makes the stack executable on qemu-ppc's
       32-bit CPUs — facts in `docs/abi/aixemu.md` § 32-bit guests.
-- [x] The 32-bit suite: `tests/aixemu/progs/exec32.sh` (15 checks — hello +
+- [x] The 32-bit suite: `tests/aixemu/progs/exec32.sh` (19 checks — hello +
       the k32 probes + k32priv + the kit-built 32-bit echo/head/cat
-      equivalents), wired into `tests/aixemu/run.sh` (22 PASS). SKIPs when
+      equivalents), wired into `tests/aixemu/run.sh` (26 PASS). SKIPs when
       the 32-bit stack is not built; NOT in the CI build matrix (CI builds
       no emulator) — run it locally after the setup order above.
 - [~] **The milestone goal — 32-bit IBM tools (`echo`, `head`, `cat`) work
@@ -283,10 +283,14 @@ on TODO 2 (sockets).
         executes (exit 0). LIBPATH staging works; the run is genuinely
         ours.
       - The argc/register gap is fixed: the 32-bit `__mod_init` path now
-        preserves r3-r5 across initialization. `k32mipres` pins the
-        descriptor-call contract (sentinel r3 survives), and under IBM's
-        crt0 + our shr.o `k32px`/`k32regs` show `p_xargc` and `main`'s argc
-        agreeing (4 for `probe alpha beta gamma`).
+        preserves r3-r5 across initialization, and the wrapper's frame is
+        48 bytes so its LR save (40(1)) stays INSIDE it -- a 32-byte frame
+        put that store at the caller's r1+8, corrupting the caller's stack
+        (fix-round review finding; `k32stk` pins the no-write-above-the-
+        caller's-r1 invariant, `k32mipres` the sentinel-r3 contract; both
+        are wired into `exec32.sh`). Under IBM's crt0 + our shr.o `k32px`/
+        `k32regs` show `p_xargc` and `main`'s argc agreeing (4 for
+        `probe alpha beta gamma`).
       - IBM's `echo` and `head` now produce correct output and exit 0 under
         `LIBPATH`. IBM's `cat` produces the correct file bytes, but still
         exits 132 (illegal instruction) after the output.
@@ -295,18 +299,19 @@ on TODO 2 (sockets).
         (`k32sj`/`k32sjrt` cover setjmp/longjmp operations 0 and 2), and the
         public 32-bit `fgetwc`/`getwc` wrappers restore WEOF (musl's internal
         result passes through a 16-bit `wchar_t`, which turned -1 into
-        0xffff; `k32fw` covers the wide read/write path). The 64-bit path is
-        unchanged (`shr_64.o` byte-identical).
-      - REMAINING BLOCKER (measured, not guessed): IBM `cat` corrupts r13
-        before calling `exit()`. A core from the final run shows r13=3 at
-        the 32-bit `a_crash()` instruction in `exit()`; the main-thread
-        r13 thread-pointer assumption made in M5 task 3 is therefore not
-        true for IBM's 32-bit binaries. This is a 32-bit ABI/thread-model
-        issue broader than the `__mod_init` register exit state; it needs a
-        decision on how 32-bit libc finds the current thread when r13 is not
-        reserved. Do not paper over it by weakening `exit()`'s recursive-exit
-        check.
-      - Secondary gap (still open, not blocking the above output):
+        0xffff; `k32fw` covers the wide read/write path). The WEOF fix is a
+        known NARROW one: a valid U+FFFF character is indistinguishable from
+        the truncated WEOF in the internal 16-bit result, so it too reports
+        WEOF. The 64-bit path is unchanged (`shr_64.o` byte-identical).
+      - REMAINING BLOCKER — a DEEP follow-up, not a bounded change (measured,
+        not guessed): IBM `cat` corrupts r13 before calling `exit()`. A core
+        from the final run shows r13=3 at the 32-bit `a_crash()` instruction
+        in `exit()`: the M5-task-3 r13-as-thread-pointer assumption is FALSE
+        for IBM's 32-bit binaries. A proper fix requires deciding how 32-bit
+        libc locates the current thread when r13 is not reserved — a 32-bit
+        TP-ABI rework broader than the `__mod_init` register exit state. Do
+        not paper over it by weakening `exit()`'s recursive-exit check.
+      - Separate SMALL follow-up (does not block the file output above):
         `catopen` finds no catalog — our
         `nl_langinfo(_NL_LOCALE_NAME)` returns "C" even after
         `setlocale(LC_ALL,"")` = en_US, so musl's catopen searches

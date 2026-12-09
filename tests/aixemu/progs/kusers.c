@@ -1,184 +1,282 @@
-/* M4 fact-gathering, Area 3: users and groups -- what getpwnam/getpwuid/
- * getgrgid return on real AIX vs under aixemu, and where the data lives.
- * Runs UNCHANGED on the AIX VM (IBM libc) and under aixemu with the open
- * libc; the two output streams are the comparison.
+/* M4 area 3 (users and groups): the AIX record, as assertions.
+ *
+ * The values checked here are the AIX 7.2 VM record (the fact report's
+ * Area 3; the raw slot dump is /tmp/opencode/vm-kusers.out). Under aixemu
+ * they must come from the libc's own database, never from the host's
+ * /etc/passwd and /etc/group -- an AIX program that sees root's home /root,
+ * shell /bin/bash or gid 0 named "root" is looking at Linux data.
  *
  * Phases (bounded, deterministic):
- *  U1  identities: getuid/geteuid/getgid (kernel getuidx/getgidx) and
- *      getgroups (count + first entries).
- *  U2  getpwnam("root") / getpwuid(0): struct fields via the shared header
- *      AND a raw hexdump of the first 64 bytes (layout-independent truth:
- *      the open sysroot's struct passwd may not match AIX's, which has
- *      pw_change/pw_class between pw_gid and pw_gecos).
- *  U3  getgrgid(0): gr_name/gr_passwd/gr_gid/gr_mem[0..3] + hexdump.
- *  U4  negative lookups: getpwnam/getgrnam of a nonexistent name (NULL?).
- *  U5  the files: first lines of /etc/passwd and /etc/group as the probe
- *      sees them (password field masked) -- tells us whether the lookups
- *      agree with the file (file-backed) or not (methods/SEC-backed), and
- *      under aixemu shows the HOST file the open libc reads.
- *
- * Interface facts: getuidx/getgidx kernel calls (docs/abi/aixemu.md:
- * ID_EFFECTIVE 1, ID_REAL 2); getgroups is a kernel call (fs.c). struct
- * passwd/group layouts as declared by the shared open sysroot headers.
+ *  U0  the layouts the contract rests on: the open sysroot's 7-field struct
+ *      passwd and 4-field struct group (the VM's record reads correctly
+ *      through them on AIX).
+ *  U1  identities -- printed, not asserted: getuid/geteuid/getgid and the
+ *      supplementary group count are kernel answers, and the count is the
+ *      host's, not this database's.
+ *  U2  getpwnam("root") and getpwuid(0): every field of the record.
+ *  U3  getgrgid(0): name, passwd, gid, gr_mem.
+ *  U4  negative lookups: NULL and errno=3, the value AIX's lookups leave for
+ *      a name or id that is not in the database (AIX numbers ENOENT 2).
+ *  U5  the getpwent/getgrent iterators: first entry, end, and rewind.
+ *  U6  no host leakage: the record must not be the one the host's
+ *      /etc/passwd holds. The exact-value checks above are what prove the
+ *      data is AIX's; this compares the record against the file as the
+ *      probe reads it, and reports "skip" when the two happen to agree (a
+ *      host whose file already holds the AIX values cannot be told apart),
+ *      so this phase never fails on its own.
  *
  * Build and run (host):
- *   build/aixkit/bin/aix-cc -O1 tests/aixemu/progs/kusers.c -o /tmp/kusers
- *   (no kernel imports needed: everything is public libc API)
- * VM:     /tmp/kusers                       (via vm/remote.sh)
- * aixemu: AIXEMU_LIB=build/libc aixemu/aixemu /tmp/kusers
- * Expected: "kusers: done" and exit 0 (observation probe). */
+ *   build/aixkit/bin/aix-cc -O1 -Wall tests/aixemu/progs/kusers.c -o /tmp/kusers
+ *   AIXEMU_LIB=build/libc aixemu/aixemu /tmp/kusers      (exit 0 = all pass)
+ *
+ * Anti-leak gate -- a libc that reads the files fails this, one that does
+ * not passes it (AIXEMU_ROOT overlays absolute paths, aixemu/fs.c xpath()):
+ *   mkdir -p /tmp/poison/etc
+ *   printf 'root:POISON:0:0:POISON:/poison:/bin/sh\n' > /tmp/poison/etc/passwd
+ *   printf 'poison:POISON:0:root\n'                   > /tmp/poison/etc/group
+ *   AIXEMU_ROOT=/tmp/poison AIXEMU_LIB=build/libc aixemu/aixemu /tmp/kusers
+ */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
 #include <pwd.h>
 #include <grp.h>
 
-static void hexdump(const void *p, size_t n)
+static int fails;
+
+static void ck(const char *what, const char *got, const char *want)
 {
-	const unsigned char *b = p;
-	for (size_t i = 0; i < n; i += 8) {
-		printf("OBS   +%3zu: ", i);
-		for (size_t j = 0; j < 8 && i + j < n; j++)
-			printf("%02x ", b[i + j]);
-		/* pointer-ish interpretation of each 8-byte word */
-		for (size_t j = 0; j < 8 && i + j + 8 <= n; j += 8) {
-			unsigned long w;
-			memcpy(&w, b + i + j, 8);
-			printf(" | %016lx", w);
-		}
-		printf("\n");
-	}
+	if (!got) {
+		printf("FAIL %s: (null), want [%s]\n", what, want);
+		fails++;
+	} else if (strcmp(got, want)) {
+		printf("FAIL %s: [%s], want [%s]\n", what, got, want);
+		fails++;
+	} else
+		printf("ok   %s = [%s]\n", what, got);
 }
 
-static void show_passwd(const char *label, struct passwd *p)
+static void ckn(const char *what, long got, long want)
 {
+	if (got != want) {
+		printf("FAIL %s: %ld, want %ld\n", what, got, want);
+		fails++;
+	} else
+		printf("ok   %s = %ld\n", what, got);
+}
+
+static void ckk(const char *what, int ok, const char *detail)
+{
+	if (!ok) {
+		printf("FAIL %s: %s\n", what, detail);
+		fails++;
+	} else
+		printf("ok   %s\n", what);
+}
+
+/* The root record, as the VM reported it. `label` names the lookup. */
+static void check_passwd(const char *label, struct passwd *p)
+{
+	char what[64];
+
 	if (!p) {
-		printf("OBS %s: NULL (errno=%d)\n", label, errno);
+		printf("FAIL %s: NULL (errno=%d)\n", label, errno);
+		fails++;
 		return;
 	}
-	printf("OBS %s: name=[%s] passwd=[%s] uid=%d gid=%d\n", label,
-	       p->pw_name ? p->pw_name : "(null)", p->pw_passwd ? p->pw_passwd : "(null)",
-	       p->pw_uid, p->pw_gid);
-	printf("OBS %s: gecos=[%s] dir=[%s] shell=[%s]\n", label,
-	       p->pw_gecos ? p->pw_gecos : "(null)", p->pw_dir ? p->pw_dir : "(null)",
-	       p->pw_shell ? p->pw_shell : "(null)");
-	printf("OBS %s: raw struct (64 bytes):\n", label);
-	hexdump(p, 64);
-	/* layout-independent: what string does each 8-byte pointer slot hold? */
-	{
-		const unsigned long *w = (const unsigned long *)p;
-		for (int i = 0; i < 8; i++) {
-			if (!w[i]) {
-				printf("OBS %s: slot +%d: NULL\n", label, 8 * i);
-				continue;
-			}
-			char s[24];
-			const char *sp = (const char *)w[i];
-			int n = 0;
-			for (; n < 20 && sp[n]; n++)
-				s[n] = sp[n];
-			s[n] = 0;
-			printf("OBS %s: slot +%d: [%s]\n", label, 8 * i, s);
-		}
-	}
+	snprintf(what, sizeof what, "%s name", label);
+	ck(what, p->pw_name, "root");
+	snprintf(what, sizeof what, "%s passwd", label);
+	ck(what, p->pw_passwd, "");
+	snprintf(what, sizeof what, "%s uid", label);
+	ckn(what, (long)p->pw_uid, 0);
+	snprintf(what, sizeof what, "%s gid", label);
+	ckn(what, (long)p->pw_gid, 0);
+	snprintf(what, sizeof what, "%s gecos", label);
+	ck(what, p->pw_gecos, "");
+	snprintf(what, sizeof what, "%s dir", label);
+	ck(what, p->pw_dir, "/");
+	snprintf(what, sizeof what, "%s shell", label);
+	ck(what, p->pw_shell, "/usr/bin/ksh");
 }
 
-static void show_group(const char *label, struct group *g)
-{
-	if (!g) {
-		printf("OBS %s: NULL (errno=%d)\n", label, errno);
-		return;
-	}
-	printf("OBS %s: name=[%s] passwd=[%s] gid=%d\n", label,
-	       g->gr_name ? g->gr_name : "(null)", g->gr_passwd ? g->gr_passwd : "(null)",
-	       g->gr_gid);
-	for (int i = 0; i < 4 && g->gr_mem && g->gr_mem[i]; i++)
-		printf("OBS %s: gr_mem[%d]=[%s]\n", label, i, g->gr_mem[i]);
-	printf("OBS %s: raw struct (32 bytes):\n", label);
-	hexdump(g, 32);
-}
-
-/* Print the first `max` lines of a file, masking the password field. */
-static void show_file(const char *path, int max)
+/* The first line of `path`, split into at most 7 colon-separated fields
+ * (name, passwd, uid, gid, gecos, dir, shell). Returns 0 when the file
+ * cannot be read or has no first line. */
+static int read_line_fields(const char *path, char out[7][64], int *nf)
 {
 	FILE *f = fopen(path, "r");
-	if (!f) {
-		printf("OBS U5 %s: fopen failed errno=%d (%s)\n", path, errno, strerror(errno));
-		return;
-	}
 	char line[512];
-	int n = 0;
-	while (n < max && fgets(line, sizeof line, f)) {
-		size_t len = strlen(line);
-		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-			line[--len] = 0;
-		/* mask field 1 (the password placeholder): name:****:rest */
-		char *f1 = strchr(line, ':');
-		if (f1) {
-			*f1 = 0;
-			char *f2 = strchr(f1 + 1, ':');
-			if (f2) {
-				*f2 = 0;
-				printf("OBS U5 %s line %d: [%s]:****:%s\n", path, n + 1, line, f2 + 1);
-			} else
-				printf("OBS U5 %s line %d: [%s]:****\n", path, n + 1, line);
-		} else
-			printf("OBS U5 %s line %d: %s\n", path, n + 1, line);
-		n++;
+	int i = 0;
+	char *p, *c;
+
+	*nf = 0;
+	if (!f)
+		return 0;
+	if (!fgets(line, sizeof line, f)) {
+		fclose(f);
+		return 0;
 	}
 	fclose(f);
+	{
+		size_t m = strlen(line);
+
+		while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
+			line[--m] = 0;
+	}
+	for (p = line; i < 7 && (c = strchr(p, ':')) != 0; i++, p = c + 1) {
+		size_t n = (size_t)(c - p) < 63 ? (size_t)(c - p) : 63;
+
+		memcpy(out[i], p, n);
+		out[i][n] = 0;
+	}
+	if (i < 7) {
+		size_t n = strlen(p) < 63 ? strlen(p) : 63;
+
+		memcpy(out[i], p, n);
+		out[i][n] = 0;
+		i++;
+	}
+	*nf = i;
+	return 1;
 }
 
 int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
-	printf("kusers: M4 area-3 probe (pid %ld)\n", (long)getpid());
+	printf("kusers: M4 area-3 assertions (pid %ld)\n", (long)getpid());
 
-	/* U1: identities */
-	errno = 0;
-	printf("OBS U1 getuid=%d geteuid=%d getgid=%d errno=%d\n",
-	       getuid(), geteuid(), getgid(), errno);
-	{
-		int n = getgroups(0, 0);
-		printf("OBS U1 getgroups(0,0)=%d errno=%d\n", n, errno);
-		if (n > 0 && n < 64) {
-			static gid_t list[64];
-			n = getgroups(n, list);
-			printf("OBS U1 groups:");
-			for (int i = 0; i < n; i++)
-				printf(" %d", list[i]);
-			printf("\n");
-		}
-	}
+	/* U0: the layouts the contract rests on */
+	ckn("U0 sizeof(struct passwd)", (long)sizeof(struct passwd), 48);
+	ckn("U0 sizeof(struct group)", (long)sizeof(struct group), 32);
+
+	/* U1: identities (informational) */
+	printf("OBS U1 getuid=%d geteuid=%d getgid=%d getgroups(0,0)=%d\n",
+	       getuid(), geteuid(), getgid(), getgroups(0, 0));
 
 	/* U2: passwd lookups */
 	errno = 0;
-	show_passwd("U2 getpwnam(root)", getpwnam("root"));
+	check_passwd("U2 getpwnam(root)", getpwnam("root"));
 	errno = 0;
-	show_passwd("U2 getpwuid(0)", getpwuid(0));
+	check_passwd("U2 getpwuid(0)", getpwuid(0));
 
-	/* U3: group lookups */
-	errno = 0;
-	show_group("U3 getgrgid(0)", getgrgid(0));
+	/* The _r form must land the same record in the caller's buffer. */
+	{
+		static char buf[256];
+		struct passwd pw;
+		struct passwd *res = 0;
 
-	/* U4: negative lookups */
+		errno = 0;
+		ckn("U2 getpwnam_r", (long)getpwnam_r("root", &pw, buf, sizeof buf, &res), 0);
+		if (res) {
+			ck("U2 getpwnam_r name", res->pw_name, "root");
+			ck("U2 getpwnam_r passwd", res->pw_passwd, "");
+			ck("U2 getpwnam_r dir", res->pw_dir, "/");
+			ck("U2 getpwnam_r shell", res->pw_shell, "/usr/bin/ksh");
+		} else {
+			printf("FAIL U2 getpwnam_r: result null (errno=%d)\n", errno);
+			fails++;
+		}
+	}
+
+	/* U3: group lookup */
 	errno = 0;
 	{
-		struct passwd *p = getpwnam("nosuchuser_x9");
-		printf("OBS U4 getpwnam(nosuchuser_x9)=%s errno=%d\n", p ? "non-NULL" : "NULL", errno);
+		struct group *g = getgrgid(0);
+
+		if (!g) {
+			printf("FAIL U3 getgrgid(0): NULL (errno=%d)\n", errno);
+			fails++;
+		} else {
+			ck("U3 name", g->gr_name, "system");
+			ck("U3 passwd", g->gr_passwd, "!");
+			ckn("U3 gid", (long)g->gr_gid, 0);
+			ck("U3 gr_mem[0]", g->gr_mem ? g->gr_mem[0] : 0, "root");
+			ckk("U3 gr_mem ends", !g->gr_mem || !g->gr_mem[1], "has a second member");
+		}
 	}
-	errno = 0;
 	{
-		struct group *g = getgrnam("nosuchgrp_x9");
-		printf("OBS U4 getgrnam(nosuchgrp_x9)=%s errno=%d\n", g ? "non-NULL" : "NULL", errno);
+		static char buf[256];
+		struct group gr;
+		struct group *res = 0;
+
+		errno = 0;
+		ckn("U3 getgrgid_r", (long)getgrgid_r(0, &gr, buf, sizeof buf, &res), 0);
+		if (res) {
+			ck("U3 getgrgid_r name", res->gr_name, "system");
+			ck("U3 getgrgid_r gr_mem[0]", res->gr_mem ? res->gr_mem[0] : 0, "root");
+		} else {
+			printf("FAIL U3 getgrgid_r: result null (errno=%d)\n", errno);
+			fails++;
+		}
 	}
 
-	/* U5: the backing files as the probe sees them */
-	show_file("/etc/passwd", 4);
-	show_file("/etc/group", 4);
+	/* U4: negative lookups -- NULL and errno=3, not a stale errno */
+	errno = 12345;
+	ckk("U4 getpwnam(missing)", getpwnam("nosuchuser_x9") == 0, "not null");
+	ckn("U4 getpwnam errno", errno, 3);
+	errno = 12345;
+	ckk("U4 getpwuid(missing)", getpwuid((uid_t)99999) == 0, "not null");
+	ckn("U4 getpwuid errno", errno, 3);
+	errno = 12345;
+	ckk("U4 getgrnam(missing)", getgrnam("nosuchgrp_x9") == 0, "not null");
+	ckn("U4 getgrnam errno", errno, 3);
+	errno = 12345;
+	ckk("U4 getgrgid(missing)", getgrgid((gid_t)99999) == 0, "not null");
+	ckn("U4 getgrgid errno", errno, 3);
 
-	printf("kusers: done\n");
-	return 0;
+	/* U5: the iterators */
+	{
+		struct passwd *p;
+
+		setpwent();
+		p = getpwent();
+		ckk("U5 getpwent first entry", p && !strcmp(p->pw_name, "root"), "not root");
+		ckk("U5 getpwent past the end", getpwent() == 0, "returned another entry");
+		ckk("U5 getpwent stays at the end", getpwent() == 0, "returned an entry");
+		setpwent();
+		p = getpwent();
+		ckk("U5 setpwent rewinds", p && !strcmp(p->pw_name, "root"), "not root");
+		endpwent();
+		p = getpwent();
+		ckk("U5 endpwent rewinds", p && !strcmp(p->pw_name, "root"), "not root");
+	}
+	{
+		struct group *g;
+
+		setgrent();
+		g = getgrent();
+		ckk("U5 getgrent first entry", g && !strcmp(g->gr_name, "system"), "not system");
+		ckk("U5 getgrent past the end", getgrent() == 0, "returned another entry");
+		setgrent();
+		g = getgrent();
+		ckk("U5 setgrent rewinds", g && !strcmp(g->gr_name, "system"), "not system");
+		endgrent();
+		g = getgrent();
+		ckk("U5 endgrent rewinds", g && !strcmp(g->gr_name, "system"), "not system");
+	}
+
+	/* U6: the record must not be the host file's */
+	{
+		char f[7][64];
+		int nf = 0;
+		struct passwd *p = getpwnam("root");
+
+		if (p && read_line_fields("/etc/passwd", f, &nf) && nf >= 7) {
+			if (!strcmp(f[5], p->pw_dir) && !strcmp(f[6], p->pw_shell)
+			 && !strcmp(f[1], p->pw_passwd))
+				printf("skip U6 host file holds the same record; cannot tell\n");
+			else
+				printf("ok   U6 record is not the host /etc/passwd one (%s:%s:%s vs %s:%s:%s)\n",
+				       f[1], f[5], f[6], p->pw_passwd, p->pw_dir, p->pw_shell);
+		} else
+			printf("skip U6 /etc/passwd unreadable here\n");
+	}
+
+	if (fails)
+		printf("kusers: FAIL (%d)\n", fails);
+	else
+		printf("kusers: PASS\n");
+	return fails ? 1 : 0;
 }

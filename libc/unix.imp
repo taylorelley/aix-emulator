@@ -585,6 +585,7 @@ _system_configuration
 _system_TB_config
 thread_cputime_other
 thread_create
+thread_kill
 thread_setstate
 thread_post
 thread_post_many

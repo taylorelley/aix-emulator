@@ -14,6 +14,7 @@
  * thread_setstate is added there (build.sh emits the syscall3264 import). */
 #define K(ret, name, args) ret __k_##name args __asm__(#name)
 K(long, thread_create, (int, int));
+K(long, thread_kill, (long, long));
 K(int, thread_setstate, (long, void *, void *));
 K(void, thread_terminate, (void));
 #undef K
@@ -93,7 +94,11 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 	char *stk = (char *)__k_mmap(0, stack, 3, 0x12, -1, 0);
 	/* PROT_READ|PROT_WRITE = 3; AIX flags MAP_PRIVATE(2)|MAP_ANONYMOUS(0x10)
 	 * = 0x12 — the row in docs/abi/aixlibc.md confirms it. */
-	if (stk == (char *)-1) { __aix_td_free(td); return EAGAIN; }
+	if (stk == (char *)-1) {
+		td->ktid = 0;   /* the kernel thread never started: not pollable */
+		__aix_td_free(td);
+		return EAGAIN;
+	}
 	td->stack = stk; td->stacklen = stack;
 	struct aix_ctl *c = &td->ctl;
 	c->run = run; c->arg = arg; c->td = td;
@@ -118,6 +123,7 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 		 * detach use. (setstate failed, so no thread ever started on this
 		 * stack; there is no unwind to race.) Munmapping here while leaving
 		 * td->stack set would make put/reuse munmap it a second time. */
+		td->ktid = 0;   /* the kernel thread never started: not pollable */
 		__aix_td_free(td);
 		return EINVAL;
 	}
@@ -301,10 +307,39 @@ struct aix_td *__aix_td_alloc(void)
 		td_freelist = td->next;
 	__unlock(&__thread_list_lock);
 	if (td) {
-		/* Reuse: the previous owner is gone. Release its stack (the old
-		 * thread finished long before this create ran) and reset. */
+		/* Death gate. A td can be put while its thread is still running
+		 * its exit tail on the stack: the joiner or detacher puts it as
+		 * soon as state=1 is visible, and a detached thread puts itself
+		 * just before thread_terminate -- the tail (futex_wake, the
+		 * reclaim, the terminate stub frame) all still run on this
+		 * stack. Releasing the stack now would unmap it under the old
+		 * owner, and the fresh mmap usually returns the same region:
+		 * the new thread would run on the old owner's live stack and
+		 * the two would corrupt each other's frames (the threads
+		 * flake: SIGILL at pc 0). Wait until the kernel thread is
+		 * gone before releasing the stack. thread_kill(id, 0) checks
+		 * existence without signalling (ESRCH once thread_terminate
+		 * has run); the kernel marks the thread dead as its last
+		 * guest-stack operation, so a dead verdict means the stack is
+		 * never touched again. The spin cap only guards a platform
+		 * whose thread_kill(0) never reports death: then the stack is
+		 * leaked rather than unmapped under a possibly-live thread. */
+		long spins = 0;
+		int dead = !td->ktid;   /* never started: no thread ever ran on it */
+		if (!dead) {
+			/* The ESRCH verdict is an internal signal: thread_kill sets
+			 * errno on it, and a successful create must not alter the
+			 * caller's errno (the tls check in tests/runtime/threads.c
+			 * reads it). Save and restore around the poll. */
+			int *ep = __aix_current_td()->errno_loc;
+			int saved = *ep;
+			while (!dead && ++spins < 100000)
+				dead = __k_thread_kill(td->ktid, 0) != 0;
+			*ep = saved;
+		}
 		if (td->stack) {
-			__k_munmap(td->stack, td->stacklen);
+			if (dead)
+				__k_munmap(td->stack, td->stacklen);
 			td->stack = 0;
 			td->stacklen = 0;
 		}

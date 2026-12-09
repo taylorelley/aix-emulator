@@ -23,8 +23,11 @@
  *  - /unix imports of a loaded module are left unresolved: guest code
  *    has no /unix symbol table (the program's own modules get their
  *    kernel imports bound by the platform loader at exec).
- *  - Not thread-safe: one loader call at a time (the public API layer
- *    decides whether to serialise).
+ *  - Registry/module-table mutations are __lock-guarded (task-3 ruling
+ *    (d)); module loading itself (I/O, mapping, relocations, init) runs
+ *    outside the lock, so two concurrent opens of the SAME module may
+ *    double-load (v1: the single-threaded loader contract covers the
+ *    API layer; a reentrant init entry sees the registered module).
  *  - A dependency that fails to load leaves its imports unresolved
  *    (0); the open itself still succeeds (deferred-import behaviour,
  *    as in aixemu). Deferred imports resolve within the open's module
@@ -39,6 +42,7 @@
 #include <sys/ldr.h>
 #include "kernel.h"
 #include "loader.h"
+#include "lock.h"
 
 /* ---- XCOFF / archive constants (as in aixemu/xcoff.c) ---- */
 #define XCOFF_MAGIC64 0x01F7
@@ -78,10 +82,11 @@ struct lsym {
 };
 
 struct lmod {
-	long handle;          /* registry slot + 1 */
-	struct lmod *tree;    /* head of this open's module list (close frees it) */
-	struct lmod *next;    /* next module of this open's list */
-	int broken;           /* loaded but relocation failed: not a dep */
+	long handle;          /* registry slot + 1; 0 while loading */
+	struct lmod *next;    /* module-list link (mod_list) */
+	char *canon;          /* canonical identity path (realpath'd) */
+	int refs;             /* reference count: handles + load refs + deps */
+	int broken;           /* relocation failed: never registered; fini skipped */
 	char *spec;           /* the spec this module was loaded for */
 	char *file;           /* the file name (ld_info filename) */
 	char *member;         /* archive member name, or NULL */
@@ -106,22 +111,131 @@ struct lmod {
 	struct lmod **deps;   /* per import id; NULL for /unix or failed */
 };
 
-/* The handle table: small-integer handles (slot + 1). A closed slot may
- * be reused *(assumed)* -- the oracle pins only "new handle per call"
- * and EINVAL for bogus handles. */
-static struct lmod *registry[LMOD_MAX];
+/* ---- module table + handle registry (task-3 ruling: identity +
+ * refcount) ----
+ *
+ * Module identity: the canonicalized file path (realpath, so
+ * "./libgreet.a", "libgreet.a" and the absolute path are one module)
+ * plus the member name (NULL for a plain-file open -- plain and member
+ * opens are DISTINCT identities, ruling (b)). Every open of an identity
+ * found in the table takes a reference on the SAME module: one mapping,
+ * one state, one loadquery record; the fini entries run when the last
+ * reference goes (IBM refcount parity, VM-observed). A handle slot is
+ * one reference; a load() reference is held by the table itself (unload
+ * is a no-op by contract, so it is never dropped); a dependency
+ * reference belongs to its parent.
+ *
+ * Registry mutations are __lock-guarded; module loading (I/O, mapping,
+ * relocations, init entries) runs OUTSIDE the lock -- fini entries run
+ * foreign code, and a reentrant loader call must not deadlock. */
+static volatile int __loader_lock;
+
+static struct lmod *registry[LMOD_MAX];   /* handle slots */
+static struct lmod *mod_list;             /* every loaded module */
 
 static struct lmod *slot_get(long handle)
 {
 	return handle > 0 && handle <= LMOD_MAX ? registry[handle - 1] : 0;
 }
 
-static long slot_alloc(void)
+static long slot_alloc_locked(void)
 {
 	for (int i = 0; i < LMOD_MAX; i++)
 		if (!registry[i])
 			return i + 1;
 	return 0;
+}
+
+/* Identity lookup (caller holds the lock). */
+static struct lmod *find_mod_locked(const char *canon, const char *member)
+{
+	for (struct lmod *m = mod_list; m; m = m->next)
+		if (!strcmp(m->canon, canon) &&
+		    (member ? (m->member && !strcmp(m->member, member))
+			    : !m->member))
+			return m;
+	return 0;
+}
+
+/* Canonical identity path: the realpath (cwd + symlinks resolved, so
+ * the relative/absolute forms of one file are one module); a path that
+ * cannot be realpath'd (missing etc.) keys on the raw string -- a
+ * failed open registers nothing, so the fallback is never consulted
+ * twice. */
+static void canon_of(const char *file, char *buf, size_t n)
+{
+	if (!realpath(file, buf))
+		snprintf(buf, n, "%s", file);
+}
+
+/* Register a successfully created module (refs must already count the
+ * opener's reference). */
+static void mod_register(struct lmod *m)
+{
+	__lock(&__loader_lock);
+	m->next = mod_list;
+	mod_list = m;
+	__unlock(&__loader_lock);
+}
+
+/* Drop one reference. Returns the module for destruction (unlinked,
+ * refs==0) or 0 when it is still referenced. */
+static struct lmod *mod_put(struct lmod *m)
+{
+	__lock(&__loader_lock);
+	if (--m->refs > 0) {
+		__unlock(&__loader_lock);
+		return 0;
+	}
+	struct lmod **q = &mod_list;
+	while (*q && *q != m)
+		q = &(*q)->next;
+	if (*q == m)
+		*q = m->next;
+	__unlock(&__loader_lock);
+	return m;
+}
+
+/* Free a module that never registered (refs==0, unlinked): release the
+ * dependency references, then unmap + free. Broken modules skip their
+ * fini entries: their __rtinit descriptor slots may hold unrelocated
+ * link-time vaddrs (small integers), and calling one faults (reproduced
+ * by kmodload's libparent/libx fixture, 2026-12-09; ruling (c)). */
+static void run_rtinit(struct lmod *m, int fini);
+static void mod_destroy(struct lmod *m);
+static void mod_free_own(struct lmod *m)
+{
+	for (int i = 0; i < m->nimp; i++)
+		if (m->deps[i]) {
+			struct lmod *d = mod_put(m->deps[i]);
+			if (d)
+				mod_destroy(d);
+		}
+	if (m->text_base)
+		__k_munmap(m->text_base, m->text_len);
+	if (m->data_base)
+		__k_munmap(m->data_base, m->data_len);
+	if (m->img_base)
+		__k_munmap(m->img_base, m->img_len);
+	free(m->canon);
+	free(m->spec);
+	free(m->file);
+	free(m->member);
+	free(m->imp_base);
+	free(m->imp_mem);
+	free(m->deps);
+	free(m->syms);
+	free(m);
+}
+
+/* Destroy a module whose last reference just went (unlinked, refs==0):
+ * fini entries first (in the module's own code, before anything is
+ * unmapped), then the dependency references, then unmap + free. */
+static void mod_destroy(struct lmod *m)
+{
+	if (!m->broken)
+		run_rtinit(m, 1);
+	mod_free_own(m);
 }
 
 /* ---- big-endian readers (XCOFF is big-endian) ---- */
@@ -600,61 +714,21 @@ static void run_rtinit(struct lmod *m, int fini)
 /* ---- loading ---- */
 
 struct open_ctx {
-	struct lmod *tree;   /* every module loaded by this open (flat list) */
 	int depth;
 };
 
-static struct lmod *find_in_tree(struct open_ctx *ctx, const char *spec)
-{
-	for (struct lmod *m = ctx->tree; m; m = m->next)
-		if (!m->broken && !strcmp(m->spec, spec))
-			return m;
-	return 0;
-}
-
-/* Unmap and free a whole open's module list. fini=1 runs the fini
- * entries first (in the modules' own code, before anything is unmapped).
- * Deps belong to the open and die with it *(assumed)*: the oracle's
- * unload leaves the module listed, but our deps have no other owner.
- * Broken modules (relocation failed) are skipped in the fini pass:
- * their __rtinit descriptor slots may hold unrelocated link-time vaddrs
- * (small integers), and calling one faults (reproduced by kmodload's
- * libparent/libx fixture, 2026-12-09). */
-static void unload_tree(struct lmod *head, int fini)
-{
-	if (fini)
-		for (struct lmod *m = head; m; m = m->next)
-			if (!m->broken)
-				run_rtinit(m, 1);
-	for (struct lmod *m = head; m;) {
-		struct lmod *n = m->next;
-		if (m->text_base)
-			__k_munmap(m->text_base, m->text_len);
-		if (m->data_base)
-			__k_munmap(m->data_base, m->data_len);
-		if (m->img_base)
-			__k_munmap(m->img_base, m->img_len);
-		free(m->spec);
-		free(m->file);
-		free(m->member);
-		free(m->imp_base);
-		free(m->imp_mem);
-		free(m->deps);
-		free(m->syms);
-		free(m);
-		m = n;
-	}
-}
-
-/* Load one module for an open. On failure returns 0 with errno set.
- * Before the module joins ctx->tree it owns its own state and frees it
- * on failure; once it is in the tree, the tree owns it (the caller
- * frees the whole tree on any failure). Deps are loaded recursively
- * (spec-deduped in the tree, depth-bounded); a failed dep leaves NULL
- * and does not fail the open. `member': extract "archive(member)" --
- * load() without L_LOADMEMBER passes 0 (the whole spec is the file
+/* Create one module: map, parse, load deps, relocate, register, run the
+ * init entries. On success returns the module with refs==1 (the opener's
+ * reference) registered in mod_list; on failure returns 0 with errno
+ * set and everything created during the attempt released (a broken
+ * module never reaches mod_list). Deps are identity-deduped in the
+ * module table (depth-bounded); a failed dep leaves NULL (its imports
+ * unresolved) and does not fail the open. `canon`/`member`: the module's
+ * identity (canon_of(file) + the member name, NULL for a plain-file
+ * open -- load() without L_LOADMEMBER, where the whole spec is the file
  * name; oracle ENOENT). */
-static struct lmod *open_mod(const char *spec, struct open_ctx *ctx, int member)
+static struct lmod *create_mod(const char *spec, const char *canon,
+			       const char *member, struct open_ctx *ctx)
 {
 	if (ctx->depth >= LMOD_DEPTH) {
 		errno = EACCES;
@@ -663,14 +737,16 @@ static struct lmod *open_mod(const char *spec, struct open_ctx *ctx, int member)
 	struct lmod *m = xmalloc(sizeof *m);
 	memset(m, 0, sizeof *m);
 	m->spec = xstrdup(spec);
+	m->canon = xstrdup(canon);
+	if (member)
+		m->member = xstrdup(member);
 
+	/* the file part of the spec (for ld_info + the file open) */
 	const char *lp = member ? strchr(spec, '(') : 0;
 	if (lp && spec[strlen(spec) - 1] == ')') {
 		size_t fl = lp - spec;
 		m->file = xmalloc(fl + 1);
 		memcpy(m->file, spec, fl), m->file[fl] = 0;
-		m->member = xstrdup(lp + 1);
-		m->member[strlen(m->member) - 1] = 0;
 	} else {
 		m->file = xstrdup(spec);
 	}
@@ -696,12 +772,9 @@ static struct lmod *open_mod(const char *spec, struct open_ctx *ctx, int member)
 	if (map_sections(m))
 		goto fail_unmap;
 
-	/* join the tree before deps (cycles resolve like aixemu) */
-	m->next = ctx->tree;
-	ctx->tree = m;
-
-	/* dependencies: "base(mem)" or "base". A dep that fails to load
-	 * stays NULL (its imports unresolved); the open continues. */
+	/* dependencies: "base(mem)" or "base", identity-deduped in the
+	 * module table. A dep that fails to load stays NULL (its imports
+	 * unresolved); the open continues. */
 	ctx->depth++;
 	for (int i = 1; i < m->nimp; i++) {
 		const char *b = m->imp_base[i];
@@ -713,24 +786,39 @@ static struct lmod *open_mod(const char *spec, struct open_ctx *ctx, int member)
 			snprintf(dep, sizeof dep, "%s(%s)", b, m->imp_mem[i]);
 		else
 			snprintf(dep, sizeof dep, "%s", b);
-		struct lmod *d = find_in_tree(ctx, dep);
-		if (!d)
-			d = open_mod(dep, ctx, 1);
+		char dcanon[4096];
+		canon_of(b, dcanon, sizeof dcanon);
+		struct lmod *d;
+		__lock(&__loader_lock);
+		d = find_mod_locked(dcanon, m->imp_mem[i][0] ? m->imp_mem[i] : 0);
+		if (d)
+			d->refs++;   /* the parent's reference */
+		__unlock(&__loader_lock);
+		if (!d) {
+			d = create_mod(dep, dcanon,
+				       m->imp_mem[i][0] ? m->imp_mem[i] : 0, ctx);
+			/* a created dep carries refs==1: the parent's */
+		}
 		m->deps[i] = d;
 	}
 	ctx->depth--;
 
 	if (relocate_mod(m, ctx->depth)) {
-		m->broken = 1;   /* stays in the tree (freed by the caller) */
+		m->broken = 1;   /* never registered; fini skipped at free */
+		mod_free_own(m);
 		return 0;
 	}
-	run_rtinit(m, 0);   /* constructors run on open (oracle: kloader-dl) */
+	m->refs = 1;   /* the opener's reference */
+	mod_register(m);
+	run_rtinit(m, 0);   /* constructors run on open (oracle: kloader-dl);
+			     * registered first, so a reentrant init sees it */
 	return m;
 
 fail_unmap:
 	if (m->img_base)
 		__k_munmap(m->img_base, m->img_len);
 fail:
+	free(m->canon);
 	free(m->spec);
 	free(m->file);
 	free(m->member);
@@ -742,83 +830,128 @@ fail:
 	return 0;
 }
 
-long __aix_loader_open(const char *spec, void **img_out)
+/* Split a spec into (file, member) and canonicalize the file for the
+ * module identity. The member is returned without its trailing ')'.
+ * Returns 0 on success. */
+static int spec_identity(const char *spec, int want_member, char *file,
+			 size_t fn, char *canon, size_t cn,
+			 char *member, size_t mn)
+{
+	const char *lp = want_member ? strchr(spec, '(') : 0;
+	if (lp && spec[strlen(spec) - 1] == ')') {
+		size_t fl = lp - spec;
+		if (fl >= fn)
+			return -1;
+		memcpy(file, spec, fl), file[fl] = 0;
+		size_t ml = strlen(spec) - 1 - (lp + 1 - spec);
+		if (ml >= mn)
+			return -1;
+		memcpy(member, lp + 1, ml), member[ml] = 0;
+	} else {
+		if (strlen(spec) >= fn)
+			return -1;
+		strcpy(file, spec);
+		member[0] = 0;
+	}
+	canon_of(file, canon, cn);
+	return 0;
+}
+
+/* The common open path: identity lookup first (an existing module takes
+ * a reference -- one mapping, one state), else create. Returns the
+ * handle or -errno. */
+static long loader_open(const char *spec, int want_member, void **img_out)
 {
 	if (!spec || !*spec) {
 		errno = EINVAL;
 		return -EINVAL;
 	}
-	long slot = slot_alloc();
+	char file[4096], canon[4096], member[2048];
+	if (spec_identity(spec, want_member, file, sizeof file,
+			  canon, sizeof canon, member, sizeof member)) {
+		errno = EINVAL;
+		return -EINVAL;
+	}
+	__lock(&__loader_lock);
+	struct lmod *m = find_mod_locked(canon, member[0] ? member : 0);
+	if (m) {
+		long slot = slot_alloc_locked();
+		if (!slot) {
+			__unlock(&__loader_lock);
+			errno = ENOMEM;
+			return -ENOMEM;
+		}
+		m->refs++;
+		registry[slot - 1] = m;
+		m->handle = slot;
+		__unlock(&__loader_lock);
+		if (img_out)
+			*img_out = m->img;
+		return slot;
+	}
+	__unlock(&__loader_lock);
+
+	struct open_ctx ctx = {0};
+	m = create_mod(spec, canon, member[0] ? member : 0, &ctx);
+	if (!m) {
+		int e = errno ? errno : EACCES;
+		return -e;
+	}
+	__lock(&__loader_lock);
+	long slot = slot_alloc_locked();
 	if (!slot) {
+		/* no slot: give the reference back (the module may still
+		 * be referenced elsewhere; at refs==0 it is destroyed) */
+		__unlock(&__loader_lock);
+		struct lmod *dead = mod_put(m);
+		if (dead)
+			mod_destroy(dead);
 		errno = ENOMEM;
 		return -ENOMEM;
 	}
-	struct open_ctx ctx = {0, 0};
-	struct lmod *m = open_mod(spec, &ctx, 1);
-	if (!m) {
-		int e = errno ? errno : EACCES;
-		unload_tree(ctx.tree, 0);
-		return -e;
-	}
-	m->tree = ctx.tree;
 	registry[slot - 1] = m;
 	m->handle = slot;
+	__unlock(&__loader_lock);
 	if (img_out)
 		*img_out = m->img;
 	return slot;
+}
+
+long __aix_loader_open(const char *spec, void **img_out)
+{
+	return loader_open(spec, 1, img_out);
 }
 
 long __aix_loader_open_plain(const char *spec, void **img_out)
 {
-	if (!spec || !*spec) {
-		errno = EINVAL;
-		return -EINVAL;
-	}
-	long slot = slot_alloc();
-	if (!slot) {
-		errno = ENOMEM;
-		return -ENOMEM;
-	}
-	struct open_ctx ctx = {0, 0};
-	struct lmod *m = open_mod(spec, &ctx, 0);
-	if (!m) {
-		int e = errno ? errno : EACCES;
-		unload_tree(ctx.tree, 0);
-		return -e;
-	}
-	m->tree = ctx.tree;
-	registry[slot - 1] = m;
-	m->handle = slot;
-	if (img_out)
-		*img_out = m->img;
-	return slot;
+	return loader_open(spec, 0, img_out);
+}
+
+/* Drop a handle slot WITHOUT releasing the module reference -- load()
+ * hands out no handle; the module's reference belongs to the module
+ * table (the load cache IS the table now), and unload is a no-op by
+ * contract, so the reference is never dropped. */
+void __aix_loader_slot_drop(long handle)
+{
+	__lock(&__loader_lock);
+	if (handle > 0 && handle <= LMOD_MAX && registry[handle - 1])
+		registry[handle - 1] = 0;
+	__unlock(&__loader_lock);
 }
 
 int __aix_loader_live(long handle)
 {
-	return slot_get(handle) != 0;
-}
-
-const char *__aix_loader_file(long handle)
-{
-	struct lmod *m = slot_get(handle);
-	return m ? m->file : 0;
-}
-
-long __aix_loader_at(long i)
-{
-	if (i < 0)
-		return 0;
-	long n = 0;
-	for (int j = 0; j < LMOD_MAX; j++)
-		if (registry[j] && n++ == i)
-			return j + 1;
-	return 0;
+	__lock(&__loader_lock);
+	int live = slot_get(handle) != 0;
+	__unlock(&__loader_lock);
+	return live;
 }
 
 void *__aix_loader_sym(long handle, const char *name)
 {
+	__lock(&__loader_lock);
 	struct lmod *m = slot_get(handle);
+	__unlock(&__loader_lock);
 	if (!m || !name) {
 		errno = EINVAL;
 		return 0;
@@ -830,7 +963,9 @@ void *__aix_loader_sym(long handle, const char *name)
 
 int __aix_loader_info(long handle, char *buf)
 {
+	__lock(&__loader_lock);
 	struct lmod *m = slot_get(handle);
+	__unlock(&__loader_lock);
 	if (!m || !buf) {
 		errno = EINVAL;
 		return -EINVAL;
@@ -847,21 +982,33 @@ int __aix_loader_info(long handle, char *buf)
 	return 0;
 }
 
+/* Close one handle reference. The module is destroyed (fini entries,
+ * unmapping) only when the last reference goes -- IBM refcount parity
+ * (VM-observed: the dtor runs on the LAST close). The fini runs outside
+ * the lock: it is foreign code, and a reentrant loader call must not
+ * deadlock. */
 int __aix_loader_close(long handle)
 {
+	__lock(&__loader_lock);
 	struct lmod *m = slot_get(handle);
 	if (!m) {
+		__unlock(&__loader_lock);
 		errno = EINVAL;
 		return -EINVAL;
 	}
 	registry[handle - 1] = 0;
-	unload_tree(m->tree, 1);
+	__unlock(&__loader_lock);
+	struct lmod *dead = mod_put(m);
+	if (dead)
+		mod_destroy(dead);
 	return 0;
 }
 
 long __aix_loader_data_base(long handle)
 {
+	__lock(&__loader_lock);
 	struct lmod *m = slot_get(handle);
+	__unlock(&__loader_lock);
 	if (!m) {
 		errno = EINVAL;
 		return 0;
@@ -880,8 +1027,8 @@ long __aix_loader_data_base(long handle)
  * (obs 3); after a dlclose a new dlopen may reuse the lowest free slot
  * *(assumed)* -- reuse-or-new was not observed.
  *
- * Single-threaded contract (file header): the dlerror state and the
- * load cache are unguarded.
+ * Single-threaded contract (file header): the dlerror state is
+ * unguarded; module-table mutations are __lock-guarded (ruling (d)).
  * ========================================================================= */
 
 /* L_LOADMEMBER: the oracle's single-bit scan found 0x100 the only flag
@@ -985,46 +1132,20 @@ void *dlsym(void *handle, const char *name)
 	return a;
 }
 
-/* load() idempotence: spec -> loaded module (obs 12: a second load of
- * the same module returns the same data base). */
-struct load_ent {
-	char *spec;
-	long handle;
-	void *data_base;
-	struct load_ent *next;
-};
-static struct load_ent *load_cache;
-
-static void load_cache_drop(long handle)
-{
-	struct load_ent **q = &load_cache;
-	while (*q) {
-		if ((*q)->handle == handle) {
-			struct load_ent *e = *q;
-			*q = e->next;
-			free(e->spec);
-			free(e);
-			return;
-		}
-		q = &(*q)->next;
-	}
-}
-
-/* Is p a loaded module's data base (load cache or any registry module)?
- * The oracle's unload/loadbind entry values are load() returns. */
+/* Is p a loaded module's data base? The oracle's unload/loadbind entry
+ * values are load() returns. (The module table IS the load cache now --
+ * task-3 ruling (a): identity + refcount, no separate raw-spec cache.) */
 static int known_data_base(void *p)
 {
-	for (struct load_ent *e = load_cache; e; e = e->next)
-		if (e->data_base == p)
-			return 1;
-	for (long i = 0;; i++) {
-		long h = __aix_loader_at(i);
-		if (!h)
+	__lock(&__loader_lock);
+	int found = 0;
+	for (struct lmod *m = mod_list; m; m = m->next)
+		if ((long)m->data == (long)p) {
+			found = 1;
 			break;
-		if (__aix_loader_data_base(h) == (long)p)
-			return 1;
-	}
-	return 0;
+		}
+	__unlock(&__loader_lock);
+	return found;
 }
 
 int dlclose(void *handle)
@@ -1038,9 +1159,6 @@ int dlclose(void *handle)
 		dl_seterr("Invalid argument");
 		return EINVAL;
 	}
-	/* The module is gone: drop any load-cache entry (its data base
-	 * would dangle). */
-	load_cache_drop(h);
 	dl_err_msg = 0;
 	errno = saved_errno;
 	return 0;
@@ -1072,38 +1190,21 @@ void *load(const char *path, unsigned flags, const char *libpath)
 		errno = EINVAL;
 		return 0;
 	}
-	if (!(flags & L_LOADMEMBER)) {
-		/* obs 12: without the member bit the whole string is a
-		 * file name -> ENOENT (no member extraction) */
-		long h = __aix_loader_open_plain(path, 0);
-		if (h < 0)
-			return 0;   /* errno from the core */
-		void *db = (void *)__aix_loader_data_base(h);
-		struct load_ent *e = xmalloc(sizeof *e);
-		e->spec = xstrdup(path);
-		e->handle = h;
-		e->data_base = db;
-		e->next = load_cache;
-		load_cache = e;
-		errno = saved_errno;
-		return db;
-	}
-	for (struct load_ent *e = load_cache; e; e = e->next)
-		if (!strcmp(e->spec, path)) {
-			errno = saved_errno;   /* obs 12: idempotent; errno
-						 * untouched on success */
-			return e->data_base;
-		}
-	long h = __aix_loader_open(path, 0);
+	/* obs 12: without the member bit the whole string is a file name
+	 * -> ENOENT (no member extraction); with it, the module identity
+	 * lookup in the core makes load idempotent (a second load of the
+	 * same module takes a reference on the SAME module and returns the
+	 * same data base). load() hands out no handle: the module's
+	 * reference belongs to the module table -- unload is a no-op by
+	 * contract (obs 13: the module stays listed), so the reference is
+	 * never dropped. */
+	long h = (flags & L_LOADMEMBER)
+		? __aix_loader_open(path, 0)
+		: __aix_loader_open_plain(path, 0);
 	if (h < 0)
 		return 0;   /* errno from the core (obs 13: ENOENT) */
 	void *db = (void *)__aix_loader_data_base(h);
-	struct load_ent *e = xmalloc(sizeof *e);
-	e->spec = xstrdup(path);
-	e->handle = h;
-	e->data_base = db;
-	e->next = load_cache;
-	load_cache = e;
+	__aix_loader_slot_drop(h);
 	errno = saved_errno;
 	return db;   /* obs 12: the module DATA base */
 }
@@ -1137,15 +1238,15 @@ int unload(void *fp)
 }
 
 /* Scope divergence (plan design decision #3, documented): our list holds
- * the modules the mini-loader loaded (dlopen and load). The system-loaded
- * modules (libc.a, libiconv.a, locale modules...) and the main program
- * are not reproducible from guest code -- the loader block carries no
- * module info (probe evidence: kblock-call/kloadquery). The kloader-dl
- * gate ("loadquery sees libgreet") is satisfied.
+ * the modules the mini-loader loaded (dlopen and load, identity-deduped
+ * -- one record per module, IBM refcount parity per the task-3 ruling).
+ * The system-loaded modules (libc.a, libiconv.a, locale modules...) and
+ * the main program are not reproducible from guest code -- the loader
+ * block carries no module info (probe evidence: kblock-call/kloadquery).
+ * The kloader-dl gate ("loadquery sees libgreet") is satisfied.
  * L_GETINFO (2) only; other commands -> -1 + EINVAL *(assumed)*. Buffer
  * validation mirrors the kernel's kloadquery (too small -> ENOMEM;
- * errno untouched on success). One record per open module (an instance
- * per dlopen -- IBM refcounts; divergence documented). */
+ * errno untouched on success). */
 int loadquery(int cmd, void *buf, unsigned int len)
 {
 	int saved_errno = errno;
@@ -1157,27 +1258,38 @@ int loadquery(int cmd, void *buf, unsigned int len)
 		errno = ENOMEM;
 		return -1;
 	}
-	unsigned long offs[LMOD_MAX + 1];
+	__lock(&__loader_lock);
+	/* pass 1: how many records fit (ld_info prefix 48, measured, +
+	 * filename, 8-aligned stride) */
 	int n = 0;
 	unsigned long used = 0;
-	for (long i = 0; i < LMOD_MAX; i++) {
-		long h = __aix_loader_at(i);
-		if (!h)
-			continue;
-		const char *fn = __aix_loader_file(h);
-		/* ld_info prefix (48, measured) + filename, 8-aligned stride */
-		unsigned long stride = (48 + strlen(fn) + 1 + 7) & ~7UL;
+	for (struct lmod *m = mod_list; m; m = m->next) {
+		unsigned long stride = (48 + strlen(m->file) + 1 + 7) & ~7UL;
 		if (used + stride > len)
 			break;
-		__aix_loader_info(h, (char *)buf + used);
-		offs[n++] = used;
+		n++;
 		used += stride;
 	}
-	for (int i = 0; i < n; i++)   /* chain: next offset, 0 for the last */
-		*(unsigned int *)((char *)buf + offs[i]) =
-			i + 1 < n ? (unsigned int)(offs[i + 1] - offs[i]) : 0;
+	/* pass 2: fill + chain (next offset, 0 for the last) */
+	unsigned long off = 0;
+	struct lmod *m = mod_list;
+	for (int i = 0; i < n && m; i++, m = m->next) {
+		unsigned long stride = (48 + strlen(m->file) + 1 + 7) & ~7UL;
+		struct aix_loader_info *li =
+			(struct aix_loader_info *)((char *)buf + off);
+		li->li_next = i + 1 < n ? (unsigned int)stride : 0;
+		li->li_flags = 0;
+		li->li_fd = -1;
+		li->li_textorg = m->text;
+		li->li_textsize = m->text_size;
+		li->li_dataorg = m->data;
+		li->li_datasize = m->bss_end - m->data_vaddr;
+		strcpy(li->li_filename, m->file);
+		off += stride;
+	}
 	if (!n)
 		*(unsigned int *)buf = 0;   /* empty list */
+	__unlock(&__loader_lock);
 	errno = saved_errno;
 	return 0;
 }

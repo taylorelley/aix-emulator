@@ -72,12 +72,9 @@ long __aix_loader_open_plain(const char *spec, void **img_out);
 /* Nonzero when the handle is a live module. */
 int __aix_loader_live(long handle);
 
-/* The module's file name (0 for a bogus handle) -- for loadquery
- * record building without committing to a caller buffer. */
-const char *__aix_loader_file(long handle);
-
-/* The i-th loaded module's handle (0-based registry order); 0 when
- * there is none more. For loadquery enumeration. */
-long __aix_loader_at(long i);
+/* Drop a handle slot WITHOUT releasing the module reference (load():
+ * no handle is handed out; the module's reference belongs to the module
+ * table -- unload is a no-op by contract, so it is never dropped). */
+void __aix_loader_slot_drop(long handle);
 
 #endif

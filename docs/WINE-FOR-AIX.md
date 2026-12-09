@@ -222,10 +222,11 @@ from facts, not from a blank page.
   plus absence of evidence — the same epistemic status as the Wine claim.
 - **AIX 7.2's `sigaction` documentation** lists only `SA_ONSTACK`/
   `SA_OLDSTYLE`/`SA_NOCLDSTOP`, while this project's VM-verified records show
-  `sa_sigaction` and `siginfo_t` working (64-byte `siginfo_t`: `si_signo`@0,
-  `si_errno`@4, `si_code`@8, `si_pid`@12, `si_uid`@16, `si_status`@20 —
-  `docs/abi/aixemu.md`). The VM-verified record wins; the doc discrepancy is
-  noted, not resolved.
+  `sa_sigaction` and `siginfo_t` working — the `SA_SIGINFO` delivery path was
+  VM-verified in M4 (probe ksigctx), and the 64-byte `siginfo_t` layout
+  (`si_signo`@0, `si_errno`@4, `si_code`@8, `si_pid`@12, `si_uid`@16,
+  `si_status`@20) is recorded in `docs/abi/aixemu.md`. The VM-verified record
+  wins; the doc discrepancy is noted, not resolved.
 - **Address-space assumptions** (fixed low-4G reservations,
   KUSER_SHARED_DATA-style fixed mappings, W^X page flipping, `MAP_FIXED`
   semantics, 4-KB pages) were not verifiable from public AIX documentation in

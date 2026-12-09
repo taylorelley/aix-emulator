@@ -33,11 +33,14 @@ static long ret(long r)
 /* timestruc_t: {time_t tv_sec; int tv_nsec} (aixemu.md: incinterval) */
 struct tstruc { long s; int ns; int pad; };
 
-/* musl's rt_sigaction request/response buffer (its src/internal/ksigaction.h
- * with SA_RESTORER defined on this target): handler @0, flags @8, restorer
- * @16, mask[2] @24. Offsets confirmed in the compiled musl
+/* musl's rt_sigaction request/response buffer: musl's struct k_sigaction
+ * (src/internal/ksigaction.h) with SA_RESTORER defined on this target:
+ * handler @0, flags @8, restorer @16, unsigned mask[2] @24 -- two 4-byte
+ * words, 8 bytes total, so the struct is exactly 32 bytes. musl copies
+ * only those 8 mask bytes in and out (src/signal/sigaction.c:
+ * memcpy(..., _NSIG/8), _NSIG 65). Offsets confirmed in the compiled musl
  * (build/libc/obj/signal_sigaction.c.o). */
-struct musl_ksa { unsigned long handler, flags, restorer, mask[2]; };
+struct musl_ksa { unsigned long handler, flags, restorer; unsigned mask[2]; };
 
 /* AIX struct sigaction for the _sigaction kernel call (aixemu/proc.c
  * k_sigaction): handler @0, sa_mask @8 (4 words, signal s = bit s-1 of
@@ -240,12 +243,17 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		 * SIG_DFL/SIG_IGN (handler 0/1) pass through as-is. Only
 		 * SA_RESTORER (0x04000000) is a Linux-ism musl ORs into the
 		 * flags: drop it, so the kernel stores and reads back exactly
-		 * the AIX flags the guest set. */
+		 * the AIX flags the guest set. The mask crosses as 8 raw bytes
+		 * (memcpy both ways): musl's mask is unsigned[2] and AIX's
+		 * word 0 is unsigned long -- the same 8 bytes verbatim -- so
+		 * no field of musl_ksa can address past musl's 32-byte
+		 * struct, and musl reads back exactly 8 bytes (no pad word
+		 * to clear). */
 		struct musl_ksa *ksa = (struct musl_ksa *)b, *ko = (struct musl_ksa *)c;
 		struct aix_sigaction act, oact;
 		if (ksa) {
 			act.handler = ksa->handler;
-			act.mask[0] = ksa->mask[0];
+			memcpy(&act.mask[0], ksa->mask, sizeof ksa->mask);
 			act.mask[1] = act.mask[2] = act.mask[3] = 0;
 			act.flags = (int)(ksa->flags & ~0x04000000UL);
 			act.pad = 0;
@@ -255,8 +263,7 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		if (!r && ko) {
 			ko->handler = oact.handler;
 			ko->flags = (unsigned long)oact.flags;
-			ko->mask[0] = oact.mask[0];
-			ko->mask[1] = 0;
+			memcpy(ko->mask, &oact.mask[0], sizeof ko->mask);
 		}
 		return R(r);
 	}

@@ -52,7 +52,6 @@ static long envs[5][160];
 static volatile int p1_ran, p1_sig;
 static volatile int p2_ran, p2_sig, p2_signo, p2_code;
 static volatile int p3_ran, p3_sig;
-static volatile int p4_ran, p4_sig;
 
 static void h1(int sig)
 {
@@ -75,7 +74,7 @@ static void h3(int sig)
 
 static void h4(int sig)
 {
-	p4_ran = 1; p4_sig = sig;
+	(void)sig;
 	siglongjmp(jump_env, 1);
 }
 

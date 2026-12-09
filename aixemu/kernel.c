@@ -342,12 +342,34 @@ static void put_jump(u32 *at, void *fn)
 	at[6] = 0x4e800420;                            /* bctr */
 }
 
+/* Linux 4.17+: mmap fails with EEXIST instead of clobbering an existing
+ * mapping. (The map flags shared with the rest of the loader live in sys.h;
+ * this one is used only here.) */
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
 static void setup_millicode(void)
 {
-	/* Page 0 is readable (zeros) on AIX; the millicode area holds traps
-	 * except where a routine is provided. */
-	long r = lsys6(SYS_mmap, 0, 0x20000, PROT_READ | PROT_WRITE | PROT_EXEC,
-		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	/* AIX page 0: low memory is readable from 0x0 upward (M4 probe:
+	 * reads at 0x0..0x1000000 succeed, 0xdead0000 faults); the millicode
+	 * area holds traps except where a routine is provided. The window is
+	 * mapped RWX as before. The extended window is tried with
+	 * MAP_FIXED_NOREPLACE so an existing low mapping is never silently
+	 * clobbered; on any failure fall back to the classic 128 KB page-0
+	 * mapping, and die only if that fails too (as before). */
+	static const u64 sizes[] = {0x2000000, 0x20000};
+	long r = -1;
+	for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+		r = lsys6(SYS_mmap, 0, sizes[i], PROT_READ | PROT_WRITE | PROT_EXEC,
+			  MAP_PRIVATE | MAP_ANONYMOUS | (i ? MAP_FIXED : MAP_FIXED_NOREPLACE),
+			  -1, 0);
+		if (r == 0)
+			break;
+		if (i == 0)
+			eprintf("aixemu: low-memory window %lx unreachable (%ld); using 128K page 0\n",
+				sizes[0], r);
+	}
 	if (r != 0)
 		die("cannot map page 0 (run under qemu-ppc64 with -B, see aixemu/aixemu): %ld", r);
 	u8 *low = (u8 *)r;

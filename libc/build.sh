@@ -75,7 +75,14 @@ cflags=(--target="$target" -std=c99 -nostdinc -ffreestanding -fno-builtin
         "${archinc[@]}" -I"$root/libc/src/aix" -I"$out" -include "$root/libc/src/aix/prelude.h" -I"$stage/src/include"
         -I"$stage/src/internal" -I"$stage/include" -idirafter "$stage/generic"
         -isystem "$(clang -print-resource-dir)/include")
-[[ $width == 32 ]] && cflags+=(-m32)
+# 32-bit codegen baseline: -mcpu=604 (Book-A, pre-isel). clang's DEFAULT
+# powerpc-ibm-aix (32-bit) emits isel/isellt-family instructions (ISA 2.06+)
+# for branchless-select patterns; qemu-ppc's 32-bit CPUs (604/740/750) are
+# pre-isel Book-A and SIGILL on them (M5 task 5). -mcpu=604 lowers those
+# patterns to mr/bclr, which every Book-A core executes. The baseline changes
+# the INSTRUCTIONS, not the ABI: the export surface is unaffected. The 64-bit
+# path keeps its default (qemu-ppc64 is POWER8-class and implements isel).
+[[ $width == 32 ]] && cflags+=(-m32 -mcpu=604)
 
 # Source list: musl's, with files under libc/src overriding the same path,
 # plus libc/src/aix/*.c.

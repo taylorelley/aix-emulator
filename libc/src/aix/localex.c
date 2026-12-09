@@ -45,6 +45,10 @@
  *   conversions never use the state, and the partial-sequence state
  *   format of a non-C locale is unverified (same exposure as the public
  *   mbrtowc/wcrtomb).
+ * - Divergence from AIX (named as such, not just a mechanism note): a
+ *   process that opens two locales gets handle-insensitive results from
+ *   the adapters — the current locale governs every handle, where AIX's
+ *   adapters would act on the locale object passed in.
  */
 #include <ctype.h>
 #include <locale.h>

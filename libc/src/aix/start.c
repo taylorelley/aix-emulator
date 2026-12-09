@@ -93,11 +93,44 @@ static void start(void)
 
 /* __mod_init(phase): called by the loader's exec initialisation routine (r19)
  * with phases 4 and 5 before any module initialisers run. */
+#if defined(__64BIT__)
 void __mod_init(int phase)
 {
 	if (!started)
 		start();
 }
+#else
+/* IBM's 32-bit crt0 calls this descriptor with the process arguments in
+ * r3/r4/r5 and reaches main through state left by the call. The C body may
+ * clobber those argument registers; save and restore them around the
+ * implementation. The 64-bit path above is unchanged. */
+void __aix_mod_init_32_impl(int phase);
+
+__attribute__((naked)) void __mod_init(int phase)
+{
+	__asm__ volatile(
+		"mflr 0\n"
+		"stwu 1,-32(1)\n"
+		"stw 0,40(1)\n"
+		"stw 3,16(1)\n"
+		"stw 4,20(1)\n"
+		"stw 5,24(1)\n"
+		"bl .__aix_mod_init_32_impl\n"
+		"lwz 3,16(1)\n"
+		"lwz 4,20(1)\n"
+		"lwz 5,24(1)\n"
+		"lwz 0,40(1)\n"
+		"mtlr 0\n"
+		"addi 1,1,32\n"
+		"blr\n");
+}
+
+void __aix_mod_init_32_impl(int phase)
+{
+	if (!started)
+		start();
+}
+#endif
 
 /* Called from exit(): let the system loader run module terminators
  * (C++ static destructors of loaded modules). The loader's per-process block

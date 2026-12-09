@@ -38,6 +38,10 @@
 #undef R
 int __m_fprintf(FILE *, const char *, ...);
 FILE *__m_freopen(const char *, const char *, FILE *);
+#if !defined(__64BIT__)
+wint_t __m_fgetwc(FILE *);
+wint_t __m_getwc(FILE *);
+#endif
 size_t __m___fpending(FILE *);
 int __m___fsetlocking(FILE *, int);
 int __m___fpurge(FILE *);
@@ -204,12 +208,22 @@ static void unwrap(FILE *f)
 #define O(name, params, args) \
 	FILE *name params { return wrap(__m_##name args, 0); }
 #define R(name)
-/* fclose and pclose free the AIX FILE, so are defined separately. */
+/* fclose and pclose free the AIX FILE, so are defined separately. At 32-bit,
+ * fgetwc/getwc also get a hand-written WEOF fix below, so keep the generated
+ * ones under unused names. */
 #define fclose fclose_unused
 #define pclose pclose_unused
+#if !defined(__64BIT__)
+#define fgetwc fgetwc_unused
+#define getwc getwc_unused
+#endif
 #include "stdio.list.h"
 #undef fclose
 #undef pclose
+#if !defined(__64BIT__)
+#undef fgetwc
+#undef getwc
+#endif
 
 int fclose(FILE *f)
 {
@@ -224,6 +238,29 @@ int pclose(FILE *f)
 	unwrap(f);
 	return r;
 }
+
+#if !defined(__64BIT__)
+/* Wide-stdio EOF fix (32-bit only). Musl 1.2.6 stores the internal wide-read
+ * result in a wchar_t; the measured 32-bit wchar_t is 16 bits, so its WEOF
+ * (-1) reaches the public fgetwc as 0xffff instead of -1. IBM's 32-bit cat
+ * uses this path and never sees EOF. Restore AIX's 32-bit wint_t WEOF here;
+ * the 64-bit path keeps the generated wrapper above (its wchar_t is wide
+ * enough for WEOF). */
+wint_t fgetwc(FILE *f)
+{
+	FILE *m = in(f);
+	wint_t r = __m_fgetwc(m);
+	if (r == (wint_t)(wchar_t)WEOF)
+		r = WEOF;
+	out(f);
+	return r;
+}
+
+wint_t getwc(FILE *f)
+{
+	return fgetwc(f);
+}
+#endif
 
 FILE *fopen64(const char *p, const char *mo) { return wrap(__m_fopen(p, mo), mo); }
 

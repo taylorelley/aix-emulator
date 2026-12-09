@@ -49,11 +49,13 @@ vm/build-qemu.sh                 # QEMU fork -> build/qemu-aix/dist (qemu-ppc64 
 aixemu/build.sh                  # aixemu-loader (64-bit) + aixemu32-loader (32-bit)
 ```
 
-**Order matters (M5):** `tools/mkkit.sh` hard-requires `build/libc32/libc.a`
-(it installs the 32-bit `shr.o` into the kit sysroot's `libc.a`, so both
-widths resolve from the kit), so `libc/build.sh --target=powerpc-ibm-aix`
-must run BEFORE `tools/mkkit.sh` (mkkit fails with the exact command if the
-archive is absent). `tools/check.sh`'s runtime C++ build needs libc++
+**Order matters for a both-width dev kit (M5):** `tools/mkkit.sh`
+*recommends* `build/libc32/libc.a`: when it is present, mkkit installs the
+32-bit `shr.o` into the kit sysroot's `libc.a`, so both widths resolve from
+the kit. Run `libc/build.sh --target=powerpc-ibm-aix` BEFORE
+`tools/mkkit.sh` for that kit. The 32-bit member is optional, not a
+precondition: CI assembles no libc, so mkkit warns and produces a 64-bit-only
+kit when the archive is absent. `tools/check.sh`'s runtime C++ build needs libc++
 installed in `build/sysroot` — a fresh checkout must run
 `tools/build-libcxx.sh` before `tools/check.sh` (the sysroot is rebuilt
 without it by `tools/mksysroot.sh`).
@@ -88,9 +90,12 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
   1 below), but there is no `__thread`/TLS yet -- no
   `pthread_setspecific`/`pthread_getspecific`. The 32-bit libc shipped in
   M5 (TODO 6 below): `libc.a(shr.o)` builds, aixemu runs 32-bit guests, and
-  the VM-native proof loads and runs our shr.o -- but IBM's own 32-bit
-  tools do not yet work correctly under it on real AIX (a measured
-  `main`-argc fidelity gap; TODO 6).
+  the VM-native proof loads and runs our shr.o. The measured `main`-argc
+  fidelity gap is fixed: IBM's 32-bit `echo` and `head` now produce correct
+  output under `LIBPATH`, and `cat` produces correct file output. `cat` still
+  does not exit cleanly: IBM's binary corrupts r13 before calling `exit()`,
+  which exposes the separately assumed 32-bit r13 thread-pointer contract
+  (TODO 6).
   VM session 2026-12-09: 9 of the 11 runtime tests pass on real AIX
   7.2 TL4 SP2 under our open libc via `LIBPATH` (`libc`, `ctors`,
   `threads`, `headers`, `jmp`, `math`, `int128`, `net`, `args`). The two
@@ -101,7 +106,8 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
   against the then 64-bit-only archive (loader error 0509-152), so the
   64-bit tests ran as builtins-only inline loops under `LIBPATH`. With
   the 32-bit archive staged, 32-bit tools now load against our shr.o
-  (TODO 6) -- the argc gap above is what keeps them from working yet.
+  (TODO 6); the former argc gap is fixed, and the remaining IBM-`cat`
+  exit failure is the r13/thread-pointer item below.
 
 ## TODO, in priority order
 
@@ -267,40 +273,46 @@ on TODO 2 (sockets).
       no emulator) — run it locally after the setup order above.
 - [~] **The milestone goal — 32-bit IBM tools (`echo`, `head`, `cat`) work
       under `LIBPATH` on the VM and under aixemu — is NOT fully achieved.**
-      VM-native proof (M5 task 6, AIX 7.2 TL4 SP2; facts + evidence in
-      `docs/abi/aixlibc.md` § Native proof):
+      The former `main`-argc blocker is FIXED, but IBM `cat` still exits
+      abnormally after correct output. VM state after the fix round
+      (AIX 7.2 TL4 SP2; strict discriminator + probes below):
       - Our shr.o LOADS and RUNS natively under `LIBPATH` — strict
         discriminator `tests/aixemu/progs/k32priv.c` (imports
         `__aixlibc_*` private symbols only our shr.o exports): control run
         fails to load against IBM's shr.o (0509-136), the LIBPATH run
         executes (exit 0). LIBPATH staging works; the run is genuinely
         ours.
-      - Task 5's emulator-only SIGSEGV of IBM's binaries does NOT reproduce
-        natively (they run, rc 0, no SIGSEGV) — ruling 1's prediction
-        confirmed: real POWER runs IBM code; the SIGSEGV is an aixemu32
-        limit, documented in `docs/abi/aixemu.md`.
-      - BUT the tools' output is wrong: `echo` prints only a newline
-        (arguments dropped), `head`/`cat` produce nothing. Root cause
-        MEASURED: under IBM's 32-bit crt0 + our shr.o, `main`'s `argc` is
-        garbage (= the runtime address of our `__setjmp` symbol; our init
-        chain leaves r3 = &__setjmp / TOC[0] = &__setjmp, and IBM crt0's
-        argc path to main picks it up — `p_xargc`/argv/envp are all
-        correct; our crt0 + our shr.o is correct). All three tools parse
-        operands from argc/argv, so all three misbehave. IBM crt0's exact
-        register contract is black-box (clean room). **Fix-round candidate**
-        (libc/ territory): measure what IBM's `__mod_init` leaves in
-        r2/r3/r14-r16 (call its descriptor from a probe; the inline-asm
-        form `mr %0, 2` works) and align our 32-bit `__mod_init`/`start`
-        exit state.
-      - Secondary gap (same proof): `catopen` finds no catalog — our
+      - The argc/register gap is fixed: the 32-bit `__mod_init` path now
+        preserves r3-r5 across initialization. `k32mipres` pins the
+        descriptor-call contract (sentinel r3 survives), and under IBM's
+        crt0 + our shr.o `k32px`/`k32regs` show `p_xargc` and `main`'s argc
+        agreeing (4 for `probe alpha beta gamma`).
+      - IBM's `echo` and `head` now produce correct output and exit 0 under
+        `LIBPATH`. IBM's `cat` produces the correct file bytes, but still
+        exits 132 (illegal instruction) after the output.
+      - Two 32-bit fidelity gaps found while proving the above are fixed:
+        the AIX `__setjmp` stub path now has a 32-bit implementation
+        (`k32sj`/`k32sjrt` cover setjmp/longjmp operations 0 and 2), and the
+        public 32-bit `fgetwc`/`getwc` wrappers restore WEOF (musl's internal
+        result passes through a 16-bit `wchar_t`, which turned -1 into
+        0xffff; `k32fw` covers the wide read/write path). The 64-bit path is
+        unchanged (`shr_64.o` byte-identical).
+      - REMAINING BLOCKER (measured, not guessed): IBM `cat` corrupts r13
+        before calling `exit()`. A core from the final run shows r13=3 at
+        the 32-bit `a_crash()` instruction in `exit()`; the main-thread
+        r13 thread-pointer assumption made in M5 task 3 is therefore not
+        true for IBM's 32-bit binaries. This is a 32-bit ABI/thread-model
+        issue broader than the `__mod_init` register exit state; it needs a
+        decision on how 32-bit libc finds the current thread when r13 is not
+        reserved. Do not paper over it by weakening `exit()`'s recursive-exit
+        check.
+      - Secondary gap (still open, not blocking the above output):
+        `catopen` finds no catalog — our
         `nl_langinfo(_NL_LOCALE_NAME)` returns "C" even after
         `setlocale(LC_ALL,"")` = en_US, so musl's catopen searches
-        C/C.UTF-8 and returns -1 (IBM's finds en_US/cat.cat). Masked by
-        the argc gap; fix together.
-      - Latent (not gate-exercised): the 32-bit AIX `__setjmp` stub path
-        (`sj_entry` asm) is 64-bit-only — 32-bit setjmp/longjmp via IBM's
-        static stubs is untested and likely broken (musl's own C setjmp is
-        separate). Follow-up.
+        C/C.UTF-8 and returns -1 (IBM's finds en_US/cat.cat). IBM `cat`
+        still copies the file, so this is a message-catalog fidelity gap,
+        not the exit blocker.
       - Deferred by ruling (out of M5): 32-bit clone/threads (tstate layout
         unmeasured; `aixemu_clone` is a clean -1 stub), full 32-bit /unix
         export enumeration (ruling 6), in-process 32-bit route (ruling 1),

@@ -225,13 +225,30 @@ long k_sigaction(long sig, long act, long oact)
 	hmask[sig] = sa_mask_get(a + SA_MASK_OFF);
 	setword lmask[KSET_WORDS];
 	set_a2l(a + SA_MASK_OFF, lmask);
-	/* qemu-ppc's struct target_sigaction is {handler, sa_flags, sa_mask}: the
-	 * mask sits at +16, because powerpc defines no TARGET_SA_RESTORER (there
-	 * is no restorer slot between the flags and the mask). */
-	u64 lact[3] = {h <= 1 ? h : (u64)on_signal, (h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f), 0};
+	/* The kernel-call struct must match qemu's `struct target_sigaction`
+	 * (linux-user/syscall_defs.h), which is WIDTH-SPECIFIC because its fields
+	 * are abi_ulong. powerpc DOES define TARGET_SA_RESTORER (the fork's
+	 * linux-user/ppc/target_signal.h: `#define TARGET_SA_RESTORER 0x04000000`),
+	 * so TARGET_ARCH_HAS_SA_RESTORER is set and there IS a sa_restorer slot
+	 * between the flags and the mask; do_sigaction (linux-user/signal.c) reads
+	 * sa_mask from after that slot:
+	 *   ppc64 (abi_ulong = u64): {handler@0, sa_flags@8, sa_restorer@16, sa_mask@24}
+	 *   ppc32 (abi_ulong = u32): {handler@0, sa_flags@4, sa_restorer@8, sa_mask[2]@12}
+	 * So the mask lands at +24 (64-bit) / +12 (32-bit), and at 32-bit the
+	 * handler/flags/restorer slots are 4-byte words, not 8. */
+#if __SIZEOF_LONG__ == 8
+	u64 lact[4] = {h <= 1 ? h : (u64)on_signal,
+		       (h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f), 0 /* sa_restorer */, 0 /* sa_mask */};
 	if (h > 1)
 		lact[1] &= ~0x80000000UL; /* SA_RESETHAND is emulated in on_signal */
-	memcpy(&lact[2], lmask, sizeof lmask);
+	memcpy(&lact[3], lmask, sizeof lmask); /* sa_mask at +24 */
+#else
+	u32 lact[5] = {(u32)(h <= 1 ? h : (u64)on_signal),
+		       (u32)((h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f)),
+		       0 /* sa_restorer */, lmask[0] /* sa_mask[0] @+12 */, lmask[1] /* sa_mask[1] @+16 */};
+	if (h > 1)
+		lact[1] &= ~0x80000000U; /* SA_RESETHAND is emulated in on_signal */
+#endif
 	return kret(lsys4(SYS_rt_sigaction, l, lact, 0, 8));
 }
 

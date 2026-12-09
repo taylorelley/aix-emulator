@@ -19,49 +19,15 @@ aix="$root/sysroot/include-aix"
 out64=${1:-$root/build/sysroot/usr/include}
 out32=${2:-${out64}32}
 
-generate_headers() {
-  out=$1
-  width=$2
-
-  rm -rf "$out"
-  mkdir -p "$out/bits"
-  cp -a "$musl/include/." "$out/"
-  cp -a "$musl/arch/generic/bits/." "$out/bits/"
-  cp -a "$musl/arch/powerpc64/bits/." "$out/bits/"
-  # Hand-written overlay files, then AIX values for musl's macros (measured facts),
-  # applied to the whole tree so overlay copies of musl headers get them too.
-  [[ -d "$aix" ]] && cp -a "$aix/." "$out/"
-  # The 32-bit setjmp representation differs from musl's powerpc64 __int128
-  # form. Keep the 64-bit tree byte-identical by restoring that header there.
-  if [[ "$width" == 64 ]]; then
-    cp -a "$musl/arch/powerpc64/bits/setjmp.h" "$out/bits/setjmp.h"
-  fi
-  # AIX struct layouts replace musl's definitions (sysroot/include-aix/structs, not copied as headers).
-  rm -rf "$out/structs"
-  [[ -d "$aix/structs" ]] && python3 -I "$root/tools/structfacts.py" apply "$aix/structs" "$out"
-  facts="$root/sysroot/abi/macros.facts"
-  [[ -e "$facts" ]] && python3 -I "$root/tools/macrofacts.py" apply "$facts" "$out"
-
-  # AIX defines NULL as an integer constant (0) in C++, and AIX-targeted C++
-  # code relies on that (e.g. passing NULL as an integer); musl uses nullptr.
-  grep -rl '^#define NULL nullptr' "$out" | xargs -r sed -i 's|^#define NULL nullptr$|#define NULL 0L /* AIX: integer null in C++ (aixkit) */|'
-
-  # Remove declarations of functions AIX does not provide (include-aix/UNDECLARE).
-  [[ -e "$aix/UNDECLARE" ]] && python3 -I "$root/tools/undeclare.py" apply "$aix/UNDECLARE" "$out"
-  rm -f "$out/UNDECLARE"
-
-  # Drop Linux/glibc-only musl headers AIX does not have (include-aix/REMOVE).
-  if [[ -e "$aix/REMOVE" ]]; then
-    grep -v '^#' "$aix/REMOVE" | while read -r h; do [[ -n "$h" ]] && rm -f "$out/$h"; done
-    rm -f "$out/REMOVE"
-  fi
-
-  arch_in="$out/bits/alltypes.h.in"
-  width_in="$out/bits/alltypes.h.width"
-  # Select the template's __64BIT__ branch without running the full C
-  # preprocessor: the 64-bit output must remain byte-identical, including the
-  # template's explanatory comment and #ifndef __cplusplus guard.
-  python3 -I - "$arch_in" "$width" "$width_in" <<'PY'
+# Select the requested width's branch of a #ifdef __64BIT__ template into DST,
+# without running the full C preprocessor: the 64-bit output must remain
+# byte-identical, including the template's explanatory comments. Everything
+# before the top-level #ifdef (the prefix) and anything after its #endif is
+# dropped; nested #if/#endif inside a branch are tracked by depth. Used for
+# bits/alltypes.h.in (followed by mkalltypes.sed) and bits/stat.h (selected
+# in place).
+select_width() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
 src, width, dst = sys.argv[1], sys.argv[2], sys.argv[3]
 lines = open(src, encoding='utf-8').read().splitlines(keepends=True)
@@ -96,54 +62,62 @@ if width == '32' and not seen_else:
     sys.exit(f'{src}: missing 32-bit #else branch')
 open(dst, 'w', encoding='utf-8').write(''.join(prefix + branch))
 PY
+}
+
+generate_headers() {
+  out=$1
+  width=$2
+
+  rm -rf "$out"
+  mkdir -p "$out/bits"
+  cp -a "$musl/include/." "$out/"
+  cp -a "$musl/arch/generic/bits/." "$out/bits/"
+  cp -a "$musl/arch/powerpc64/bits/." "$out/bits/"
+  # Hand-written overlay files, then AIX values for musl's macros (measured facts),
+  # applied to the whole tree so overlay copies of musl headers get them too.
+  [[ -d "$aix" ]] && cp -a "$aix/." "$out/"
+  # The 32-bit setjmp representation differs from musl's powerpc64 __int128
+  # form. Keep the 64-bit tree byte-identical by restoring that header there.
+  if [[ "$width" == 64 ]]; then
+    cp -a "$musl/arch/powerpc64/bits/setjmp.h" "$out/bits/setjmp.h"
+  fi
+  # bits/stat.h is a width-conditional source like bits/alltypes.h.in: select
+  # this width's measured layout now, before the fact-application steps, so
+  # structfacts/macrofacts/undeclare see a single-width header and a future
+  # stat macro fact reaches both trees (the 64-bit output stays byte-identical:
+  # the selected branch is the historical header verbatim).
+  select_width "$out/bits/stat.h" "$width" "$out/bits/stat.h.sel"
+  mv "$out/bits/stat.h.sel" "$out/bits/stat.h"
+  # AIX struct layouts replace musl's definitions (sysroot/include-aix/structs, not copied as headers).
+  rm -rf "$out/structs"
+  [[ -d "$aix/structs" ]] && python3 -I "$root/tools/structfacts.py" apply "$aix/structs" "$out"
+  facts="$root/sysroot/abi/macros.facts"
+  [[ -e "$facts" ]] && python3 -I "$root/tools/macrofacts.py" apply "$facts" "$out"
+
+  # AIX defines NULL as an integer constant (0) in C++, and AIX-targeted C++
+  # code relies on that (e.g. passing NULL as an integer); musl uses nullptr.
+  grep -rl '^#define NULL nullptr' "$out" | xargs -r sed -i 's|^#define NULL nullptr$|#define NULL 0L /* AIX: integer null in C++ (aixkit) */|'
+
+  # Remove declarations of functions AIX does not provide (include-aix/UNDECLARE).
+  [[ -e "$aix/UNDECLARE" ]] && python3 -I "$root/tools/undeclare.py" apply "$aix/UNDECLARE" "$out"
+  rm -f "$out/UNDECLARE"
+
+  # Drop Linux/glibc-only musl headers AIX does not have (include-aix/REMOVE).
+  if [[ -e "$aix/REMOVE" ]]; then
+    grep -v '^#' "$aix/REMOVE" | while read -r h; do [[ -n "$h" ]] && rm -f "$out/$h"; done
+    rm -f "$out/REMOVE"
+  fi
+
+  arch_in="$out/bits/alltypes.h.in"
+  width_in="$out/bits/alltypes.h.width"
+  # Select the template's __64BIT__ branch: the 64-bit output must remain
+  # byte-identical, including the template's explanatory comment and the
+  # #ifndef __cplusplus guard.
+  select_width "$arch_in" "$width" "$width_in"
   sed -f "$musl/tools/mkalltypes.sed" "$width_in" "$musl/include/alltypes.h.in" > "$out/bits/alltypes.h"
   rm -f "$width_in" "$out"/bits/*.in "$out"/alltypes.h.in
 
   if [[ "$width" == 32 ]]; then
-    # The measured 32-bit stat layout has a 4-byte st_size at +28 and no
-    # 64-bit size split (sysroot/abi/abi32/stat.facts). The shared 64-bit
-    # bits/stat.h source is intentionally left unchanged; select this layout
-    # only in the 32-bit tree.
-    cat > "$out/bits/stat.h" <<'EOF'
-/* AIX 32-bit struct stat: measured 116 bytes, st_size at +28 (4 bytes).
- * Source: sysroot/abi/abi32/stat.facts (AIX 7.2 TL4 SP2). */
-struct st_timespec {
-	time_t tv_sec;
-	int tv_nsec;
-};
-
-struct stat {
-	dev_t st_dev;
-	ino_t st_ino;
-	mode_t st_mode;
-	nlink_t st_nlink;
-	unsigned short st_flag;
-	uid_t st_uid;
-	gid_t st_gid;
-	dev_t st_rdev;
-	off_t st_size;
-	struct st_timespec st_atim;
-	struct st_timespec st_mtim;
-	struct st_timespec st_ctim;
-	blksize_t st_blksize;
-	blkcnt_t st_blocks;
-	int st_vfstype;
-	unsigned int st_vfs;
-	unsigned int st_type;
-	unsigned int st_gen;
-	unsigned int st_reserved[9];
-};
-
-#define st_atime_n st_atim.tv_nsec
-#define st_mtime_n st_mtim.tv_nsec
-#define st_ctime_n st_ctim.tv_nsec
-
-/* statx flavor selectors measured in sysroot/abi/abi32/stat.facts. */
-#define STX_NORMAL 0x00
-#define STX_64 0x08
-#define STX_64X 0x10
-EOF
-
     # The public AIX header uses the measured 32-bit representation too, not
     # only the standalone bits/setjmp.h checked by the header sweep.
     python3 -I - "$out/setjmp.h" <<'PY'

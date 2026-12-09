@@ -192,3 +192,13 @@ value __builtin_types_compatible_p(nlink_t, short)
 value __builtin_types_compatible_p(dev_t, unsigned long)
 value __builtin_types_compatible_p(off_t, long)
 value __builtin_types_compatible_p(id_t, unsigned int)
+# C representation of the width-4 scalar types (ruling 4: measured, not
+# assumed from size). The oracle's time_t/blkcnt_t are int, ino_t unsigned
+# int, and every tv_sec is int -- ABI-equivalent to long at 32-bit but a
+# different C type; size probes alone cannot see this.
+value __builtin_types_compatible_p(time_t, int)
+value __builtin_types_compatible_p(ino_t, unsigned int)
+value __builtin_types_compatible_p(blkcnt_t, int)
+value __builtin_types_compatible_p(__typeof__(((struct timespec *)0)->tv_sec), int)
+value __builtin_types_compatible_p(__typeof__(((struct timeval *)0)->tv_sec), int)
+value __builtin_types_compatible_p(__typeof__(((struct timestruc_t *)0)->tv_sec), int)

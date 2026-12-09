@@ -126,11 +126,16 @@ static initializer is header-defined; its 112-byte size is the fact that
 matters for stack/heap allocation.
 
 Other typedefs that differ from the 64-bit template: `mbstate_t` 4, `va_list`
-4, `clockid_t` 8 (2×uint pair), `timer_t`/`blksize_t`/`dev_t` are int-based
-(not `long`-compatible) at 32-bit; `off_t` stays `long`-compatible, `nlink_t`
-`short`, `sa_family_t` `unsigned char`, `wctype_t` `unsigned int`, `clock_t`
-and `suseconds_t` `int`. Signedness pattern matches 64-bit (alltypes.facts
-probes).
+4, `clockid_t` 8 — a signed `long long` (alltypes.facts measures
+`((clockid_t)-1 < 0) = 1`; not a 2×uint pair), `timer_t`/`blksize_t`/`dev_t`
+are int-based (not `long`-compatible) at 32-bit; `off_t` stays `long`-
+compatible, `nlink_t` `short`, `sa_family_t` `unsigned char`, `wctype_t`
+`unsigned int`, `clock_t` and `suseconds_t` `int`. Measured C
+representations (alltypes.facts `__builtin_types_compatible_p` probes):
+`time_t` and `blkcnt_t` are `int`, `ino_t` is `unsigned int`, and `tv_sec`
+is `int` in `struct timespec`, `struct timeval` and `struct timestruc_t` —
+4 bytes like `long`, but a different C type; `bits/alltypes.h.in` encodes
+exactly these. Signedness pattern matches 64-bit (alltypes.facts probes).
 
 ## _system_TB_config element width — 64-bit (ruling 3)
 

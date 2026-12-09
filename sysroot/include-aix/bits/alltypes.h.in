@@ -64,9 +64,14 @@ TYPEDEF char * mbstate_t;
 /* 32-bit measurements: sysroot/abi/abi32/{core,alltypes}.facts.
  * _Addr stays long: the 32-bit clang/AIX target defines __SIZE_TYPE__ as
  * unsigned long, and size_t/ptrdiff_t must match that representation.
- * _Int64 stays long because AIX 32-bit off_t/time_t are 4-byte longs; the
- * C99 64-bit integer types are redefined below as long long. _Reg stays long
- * because AIX has no register_t and nlink_t is redefined below. */
+ * Measured C representations (alltypes.facts compatible_p probes): off_t
+ * is a 4-byte long, but time_t/blkcnt_t are int and ino_t is unsigned
+ * int -- the same width as long yet a different C type, so they are
+ * redefined below (as is timestruc_t's tv_sec; musl's timespec/timeval
+ * take tv_sec from time_t). _Int64 stays long for musl's remaining
+ * generic typedefs (fsblkcnt_t/fsfilcnt_t measure unsigned 4-byte); the
+ * C99 64-bit integer types are redefined below as long long. _Reg stays
+ * long because AIX has no register_t and nlink_t is redefined below. */
 #define _Addr long
 #define _Int64 long
 #define _Reg long
@@ -94,8 +99,10 @@ TYPEDEF int blksize_t;
 TYPEDEF unsigned int id_t;
 TYPEDEF unsigned char sa_family_t;
 TYPEDEF unsigned int dev_t;
+TYPEDEF unsigned int ino_t;
 TYPEDEF long off_t;
-TYPEDEF long time_t;
+TYPEDEF int time_t;
+TYPEDEF int blkcnt_t;
 TYPEDEF signed long long int64_t;
 TYPEDEF signed long long intmax_t;
 TYPEDEF unsigned long long uint64_t;
@@ -123,7 +130,8 @@ TYPEDEF struct _IO_FILE FILE;
 
 TYPEDEF char * mbstate_t;
 
-/* Measured 32-bit AIX layout: two 4-byte fields, 8 bytes total. */
+/* Measured 32-bit AIX layout: two 4-byte fields, 8 bytes total; tv_sec is
+ * an int, not a long (alltypes.facts representation probe). */
 #define __NEED_struct_timestruc_t
-STRUCT timestruc_t { long tv_sec; int tv_nsec; };
+STRUCT timestruc_t { int tv_sec; int tv_nsec; };
 #endif

@@ -12,7 +12,7 @@ open headers must encode (`sysroot/include-aix/bits/alltypes.h.in` is a
   magic 0x01DF) against the AIX 7.2 TL4 SP2 reference headers. The reference
   tree is the VM's `/usr/include`: 16 headers covering every spec were
   cksum+size-compared against the VM and are byte-identical.
-- Machine-checkable form: `sysroot/abi/abi32/{core,alltypes,stdio-file,stat}.spec`
+- Machine-checkable form: `sysroot/abi/abi32/{core,alltypes,stdio-file,stat,setjmp}.spec`
   with the measured `.facts` (MISSING = the type/member does not exist at
   32-bit; same set as 64-bit: cnd_t, double_t, float_t, __isoc_va_list, mtx_t,
   register_t, regoff_t).
@@ -77,6 +77,25 @@ through the headers (k32abi avoids `setvbuf` for this reason).
 ### timestruc_t — 8 bytes
 
 `tv_sec` 0 (4), `tv_nsec` 4 (4). (`struct timespec`/`timeval` also 8.)
+
+### jmp_buf — 256 bytes at 32-bit
+
+`jmp_buf` and `sigjmp_buf` are 64 `int` values (256 bytes, alignment 4). The
+64-bit open form is 85 `long` values (680 bytes); that size does NOT transfer.
+
+VM measurement (AIX 7.2 TL4 SP2, 2026-12-09): a 32-bit probe compiled with
+`clang --target=powerpc-ibm-aix` against the reference headers, linked on the
+VM with IBM `ld` and `/usr/lib/crt0.o`, printed:
+
+```text
+OBS JMP sizeof(jmp_buf)=256
+OBS JMP sizeof(__MTYPE)=4
+```
+
+The reference-header reproduction is `sysroot/abi/abi32/setjmp.spec` /
+`setjmp.facts` (2/2 match). The 32-bit open header uses `int jmp_buf[64]`;
+musl's 64-bit `unsigned __int128 __jmp_buf[32]` form is not available on the
+32-bit target.
 
 ### struct stat — 116 bytes, 32-bit size field
 
@@ -162,6 +181,7 @@ k32abi's OBS H lines, kit 32-bit build vs measured truth:
 | `FILE` | 52 | **32** | | `pthread_cond_t` | 24 | **44** |
 | `pthread_rwlock_t` | 40 | **208** | | `pthread_once_t` | 36 | **112** |
 | `pthread_spinlock_t` | 12 | **24** | | `struct stat` | 136 | **116** |
+| `pthread_barrier_t` | 20 | **32** | | `jmp_buf` | 340 | **256** |
 | `wchar_t` | 2 | 2 ✓ | | `passwd`/`group` | 28/16 | 28/16 ✓ |
 
 `bits/alltypes.h.in` needs the width-conditional `_Addr`/`__LONG_MAX`/

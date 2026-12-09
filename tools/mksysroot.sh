@@ -2,14 +2,15 @@
 # Assemble the OPEN sysroot into build/sysroot from sources in sysroot/.
 #   tools/mksysroot.sh
 #
-# Contents (64-bit only for now):
+# Contents:
 #   usr/lib/crt0_64.o, crti_64.o   built from sysroot/crt/*.c
 #   usr/lib/<archive>               for each sysroot/libs/<archive>/:
 #                                     <member>.exports -> link-only stub shared member
 #                                     <member>.c       -> static member
 #   usr/lib/libgcc.a                LLVM compiler-rt builtins (tools/build-compiler-rt.sh); libgcc_s.a empty
 #   usr/lib/libm.a                  static, from musl src/math (tools/build-libm.sh)
-#   usr/include                     tools/mkheaders.sh (musl headers adapted to AIX)
+#   usr/include                     tools/mkheaders.sh 64-bit tree (musl headers adapted to AIX)
+#   usr/include32                   tools/mkheaders.sh 32-bit tree (same sources, width-selected layouts)
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,9 +20,9 @@ tc="$root/build/toolchain/bin/powerpc-ibm-aix7.2"
 cc=(clang --target=powerpc64-ibm-aix -O1 -c)
 
 rm -rf "$out"
-mkdir -p "$out/usr/lib" "$out/usr/include" "$out/.work"
+mkdir -p "$out/usr/lib" "$out/usr/include" "$out/usr/include32" "$out/.work"
 
-"$root/tools/mkheaders.sh" "$out/usr/include" >/dev/null 2>&1   # musl + AIX overlay + facts
+"$root/tools/mkheaders.sh" "$out/usr/include" "$out/usr/include32" >/dev/null 2>&1   # musl + AIX overlay + measured facts
 
 for f in "$src"/crt/*.c; do
   "${cc[@]}" "$f" -o "$out/usr/lib/$(basename "${f%.c}").o"

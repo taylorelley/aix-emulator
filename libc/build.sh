@@ -214,6 +214,42 @@ elif mode == 'check':
     ok = baked_anchor == addr.get('__aix_export_anchor') \
         and all(v == addr.get(n) for n, v in baked.items())
     sys.exit(0 if ok else 1)
+elif mode == 'assert':
+    # task-3 minor (5): every name we export (the -bE list) is either in
+    # the generated table or explicitly excluded with a reason (kernel
+    # re-export / absolute millicode). An unexplained gap fails the
+    # build -- the table must stay complete as the export list grows.
+    table = set()
+    for line in open(out + '/genexports.c'):
+        if line.startswith('\t{ "'):
+            body = line.strip()[1:-2]
+            n, v = body.rsplit('", ', 1)
+            table.add(n.strip().lstrip('"'))
+    excluded = {}
+    for path, reason in ((out + '/kdata', 'kernel data re-export (UA)'),
+                         (out + '/kernel', 'kernel function re-export'),
+                         (out + '/xo', 'absolute millicode (XO)')):
+        try:
+            for line in open(path):
+                n = line.split('#')[0].strip()
+                if n:
+                    excluded[n] = reason
+        except OSError:
+            pass
+    gaps, n_excl = [], 0
+    for line in open(out + '/exports'):
+        n = line.strip()
+        if not n or n in table:
+            continue
+        if n in excluded:
+            n_excl += 1
+        else:
+            gaps.append(n)
+    if gaps:
+        print('export-table gaps (unexplained):', ' '.join(gaps[:20]))
+        sys.exit(1)
+    print('export table complete: %d entries, %d excluded (kernel/XO)'
+          % (len(table), n_excl))
 PYEOF
 for xpass in 1 2 3; do
   "$tc-nm" "$out/shr_64.o" 2> /dev/null > "$out/syms.txt"
@@ -227,6 +263,7 @@ for xpass in 1 2 3; do
   python3 "$out/genxport.py" check "$out" && break
   [ "$xpass" -eq 3 ] && { echo "genexports table did not converge in 3 passes" >&2; exit 1; }
 done
+python3 "$out/genxport.py" assert "$out" || exit 1
 
 rm -f "$out/libc.a"
 "$tc-ar" -X64 rc "$out/libc.a" "$out/shr_64.o"

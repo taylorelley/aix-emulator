@@ -29,7 +29,7 @@ enum {
 	SYS_lseek = 19, SYS_getpid = 20, SYS_getuid = 24, SYS_kill = 37, SYS_dup = 41, SYS_brk = 45,
 	SYS_getgid = 47, SYS_geteuid = 49, SYS_getegid = 50, SYS_ioctl = 54, SYS_fcntl = 55,
 	SYS_umask = 60, SYS_getppid = 64, SYS_gettimeofday = 78, SYS_mmap = 90, SYS_munmap = 91,
-	SYS_fstat = 108, SYS_wait4 = 114, SYS_uname = 122, SYS_mprotect = 125, SYS_readv = 145,
+	SYS_fstat = 108, SYS_fstat64 = 197, SYS_wait4 = 114, SYS_uname = 122, SYS_mprotect = 125, SYS_readv = 145,
 	SYS_writev = 146, SYS_sched_yield = 158, SYS_nanosleep = 162, SYS_poll = 167,
 	SYS_rt_sigaction = 173, SYS_rt_sigprocmask = 174, SYS_pread64 = 179, SYS_pwrite64 = 180,
 	SYS_getcwd = 182, SYS_getdents64 = 202, SYS_gettid = 207, SYS_exit_group = 234,

@@ -89,11 +89,39 @@ build k32sys  "$progs/k32sys.c"
 build k32cfg  "$progs/k32cfg.c"  -Wl,-bI:"$progs/k32cfg.imp"
 build k32kcall "$progs/k32kcall.c" -Wl,-bI:"$progs/k32kcall.imp"
 build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
+build k32fs   "$progs/k32fs.c"
 
 run hello    "hello from a Linux-linked AIX binary" 0
 run k32sys   "k32sys: done"  0
 run k32cfg   "k32cfg: done"  0
 run k32kcall "k32kcall: done" 0
 run k32kload "k32kload: done" 0
+
+# k32fs needs real files: a file of a known size and a directory holding it.
+mkdir "$work/d"
+printf '0123456789abcdef' > "$work/d/f"
+fsz=$(wc -c < "$work/d/f")
+got=$(AIXEMU_LIB="$lib32" timeout 60 "$root/aixemu/aixemu32" "$work/k32fs" \
+      "$work/d/f" "$fsz" "$work/d" f 2>&1); rc=$?
+if [[ $rc == 0 && $(printf '%s' "$got" | tail -1) == "k32fs: done" ]]; then
+  echo "PASS k32fs (exit $rc)"
+else
+  echo "FAIL k32fs (exit $rc)"; printf '%s\n' "$got"; fail=1
+fi
+
+# newfstatat (291) at 32-bit also drives the AIX root overlay (aixemu's xpath):
+# an absolute path is probed under AIXEMU_ROOT first and the overlay wins.
+# Shadow the file with a DIFFERENT size; a broken newfstatat would silently fall
+# back to the host's file and the size check would fail.
+ov="$work/ov"
+mkdir -p "$ov$work/d"
+printf '0123456789ABCDEFGHIJ' > "$ov$work/d/f"
+got=$(AIXEMU_ROOT="$ov" AIXEMU_LIB="$lib32" timeout 60 "$root/aixemu/aixemu32" \
+      "$work/k32fs" "$work/d/f" 20 "$work/d" f 2>&1); rc=$?
+if [[ $rc == 0 && $(printf '%s' "$got" | tail -1) == "k32fs: done" ]]; then
+  echo "PASS k32fs-root-overlay (exit $rc)"
+else
+  echo "FAIL k32fs-root-overlay (exit $rc)"; printf '%s\n' "$got" | tail -6; fail=1
+fi
 
 exit $fail

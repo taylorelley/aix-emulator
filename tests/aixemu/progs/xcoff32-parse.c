@@ -45,12 +45,12 @@ int trace;
  *   92   4 x Scnhdr (40 B): .text .data .bss .loader
  *   252  .text contents (0x40 B)
  *   316  .data contents (0x20 B)
- *   348  .loader section (206 B):
+ *   348  .loader section (230 B):
  *           +0   loader header (32 B = 8 x be32)
- *           +32  symbol table (3 x 24 B)          (symoff = 32)
- *           +104 relocation table (5 x 12 B)      (symoff + 24*nsyms)
- *           +164 import string table (18 B)       (impoff)
- *           +182 string table (24 B)              (stoff)
+ *           +32  symbol table (4 x 24 B)          (symoff = 32)
+ *           +128 relocation table (5 x 12 B)      (symoff + 24*nsyms)
+ *           +188 import string table (18 B)       (impoff)
+ *           +206 string table (24 B)              (stoff)
  */
 #define FX_FILEHDR 0
 #define FX_OPThdr  20
@@ -58,12 +58,12 @@ int trace;
 #define FX_TEXT    252
 #define FX_DATA    316
 #define FX_LOADER  348
-#define FX_SIZE    554
+#define FX_SIZE    578
 
 #define LDR_SYMS  32  /* symoff */
-#define LDR_RELOC 104 /* symoff + 24*3 */
-#define LDR_IMP   164
-#define LDR_STR   182
+#define LDR_RELOC 128 /* symoff + 24*4 */
+#define LDR_IMP   188
+#define LDR_STR   206
 
 static u8 fx[FX_SIZE];
 
@@ -149,11 +149,11 @@ static void build_fixture(void)
 	pscn(FX_SCN + 0 * 40, ".text",   0x10000100, 0x40, FX_TEXT,   0x0020);
 	pscn(FX_SCN + 1 * 40, ".data",   0x20000100, 0x20, FX_DATA,   0x0040);
 	pscn(FX_SCN + 2 * 40, ".bss",    0x20000120, 0x10, 0,         0x0080);
-	pscn(FX_SCN + 3 * 40, ".loader", 0x20000130, 206,  FX_LOADER, 0x1000);
+	pscn(FX_SCN + 3 * 40, ".loader", 0x20000130, 230,  FX_LOADER, 0x1000);
 
 	/* .loader header (8 x be32) */
 	pu32(L + 0, 1);       /* l_version */
-	pu32(L + 4, 3);       /* l_nsyms */
+	pu32(L + 4, 4);       /* l_nsyms */
 	pu32(L + 8, 5);       /* l_nreloc */
 	pu32(L + 12, 18);     /* l_istlen */
 	pu32(L + 16, 2);      /* l_nimpid */
@@ -184,6 +184,24 @@ static void build_fixture(void)
 	fx[L + LDR_SYMS + 2 * 24 + 14] = 0x20;  /* n_smtype: L_ENTRY */
 	fx[L + LDR_SYMS + 2 * 24 + 15] = 0x06;  /* n_sclas: GL */
 	pu32(L + LDR_SYMS + 2 * 24 + 16, 0);    /* n_ifile */
+	/* sym3: an EXACTLY-8-character inline name. XCOFF32 symbol names are an
+	 * 8-byte field; a name of 8 or fewer characters is NUL-padded and the
+	 * parser can point at it in place, but an exactly-8-char name fills the
+	 * field with no NUL, so the parser must copy it out NUL-terminated
+	 * (xcoff.c's `if (s[7])` branch). This is the case real modules hit --
+	 * shr.o's loader symbols are 8-char csect names -- so the fixture covers
+	 * it explicitly (the shorter "func_a"/"__start" take the in-place path).
+	 * n_value's high byte is deliberately non-zero (0x12): the byte right
+	 * after the 8-char name field. If the parser pointed at the name in place
+	 * instead of copying it out, the "name" would run past 8 chars into
+	 * n_value and the sym3.name check below would fail -- so this fixture
+	 * genuinely pins the copy-out branch, not just its taken-path. */
+	pname(L + LDR_SYMS + 3 * 24 + 0, "sym_8chr");
+	pu32(L + LDR_SYMS + 3 * 24 + 8, 0x12345678); /* n_value (high byte non-zero) */
+	pu16(L + LDR_SYMS + 3 * 24 + 12, 1);    /* n_scnum (.text) */
+	fx[L + LDR_SYMS + 3 * 24 + 14] = 0x10;  /* n_smtype: L_EXPORT */
+	fx[L + LDR_SYMS + 3 * 24 + 15] = 0x06;  /* n_sclas: GL */
+	pu32(L + LDR_SYMS + 3 * 24 + 16, 0);    /* n_ifile */
 
 	/* relocation table (12 B each) */
 	for (int i = 0; i < 5; i++) {
@@ -250,7 +268,7 @@ int xcoff32_test_main(void)
 	chk_u(m.entry_desc == 0x20000110, "entry_desc", m.entry_desc, 0x20000110);
 
 	/* loader-header counts */
-	chk_u(m.nsyms == 3, "nsyms", m.nsyms, 3);
+	chk_u(m.nsyms == 4, "nsyms", m.nsyms, 4);
 	chk_u(m.nreloc == 5, "nreloc", m.nreloc, 5);
 	chk_u(m.nimp == 2, "nimp", m.nimp, 2);
 
@@ -277,6 +295,14 @@ int xcoff32_test_main(void)
 
 	chk_s(!strcmp(m.syms[2].name, "__start"), "sym2.name", m.syms[2].name, "__start");
 	chk_u(m.syms[2].type == 0x20, "sym2.type (L_ENTRY)", m.syms[2].type, 0x20);
+
+	/* sym3: the exactly-8-char inline name -- the xcoff.c `if (s[7])` copy-out
+	 * branch (an 8-char name has no NUL in its field).shr.o's real loader
+	 * symbols take this path. */
+	chk_s(!strcmp(m.syms[3].name, "sym_8chr"), "sym3.name (8-char inline)", m.syms[3].name,
+		"sym_8chr");
+	chk_u(m.syms[3].value == 0x12345678, "sym3.value", m.syms[3].value, 0x12345678);
+	chk_u(m.syms[3].type == 0x10, "sym3.type (L_EXPORT)", m.syms[3].type, 0x10);
 
 	/* relocations: 12-B ldrel at symoff + 24*nsyms; the parser must place m.rel
 	 * there and decode vaddr/symndx/rtype/rsecnm from each 12-byte entry. */

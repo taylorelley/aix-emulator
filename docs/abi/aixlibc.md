@@ -477,12 +477,13 @@ Verified on the real VM during the 2026-12-09 session (probes in
    and unlocks on real AIX).
 6. Big-endian cond-seq and pipe/poll futex timing — verified by the VM
    threads run (cond wait/signal correct on real AIX).
+7. kloader-block containment and entry identification — probes
+   kloader-block (6/6 contained walk) and kblock-call (identification
+   sweep: no entry black-box callable; § Loader interface records the
+   ruling).
 
 Still open:
 
-- kloader-block: signal containment past the valid callback-table region,
-  and identification of which entries `dlopen`/`load` use (M2 work; see
-  § Loader interface).
 - Storage class of `__n_pthreads`/`__multi_threaded`: our libpthreads
   module exports them as `UA` (the real AIX list carries `RW`); the `UA`
   re-export resolves on the real loader (the VM threads run passed), but

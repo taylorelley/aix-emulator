@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Assemble a relocatable aixkit toolchain into build/aixkit (or $1).
 #   tools/mkkit.sh [PREFIX]
-# Requires: build/toolchain (tools/build-binutils.sh), build/sysroot (tools/mksysroot.sh).
+# Requires: build/toolchain (tools/build-binutils.sh), build/sysroot
+# (tools/mksysroot.sh), build/libc32 (libc/build.sh --target=powerpc-ibm-aix,
+# for the kit's 32-bit libc.a member).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,13 +27,41 @@ install -m 644 "$root/kit/share/powerpc64-ibm-aix.cfg" "$kit/share/aixkit/"
 install -m 644 "$root/kit/share/powerpc-ibm-aix.cfg" "$kit/share/aixkit/"
 cp -a "$root/build/sysroot" "$kit/sysroot"
 
+# 32-bit libc into the kit sysroot. AIX keeps BOTH widths in one
+# /usr/lib/libc.a -- the VM's own archive carries shr.o (32-bit) and shr_64.o
+# (64-bit) side by side. The open sysroot's libc.a is 64-bit-only
+# (mksysroot.sh builds it from the 64-bit stub set), so a -maix32 guest build
+# finds no libc.a(shr.o) to resolve against and fails with undefined
+# references unless the caller adds an explicit -L to the 32-bit build
+# directory. Install the 32-bit member here so a fresh kit resolves BOTH
+# widths out of its own sysroot, as AIX does.
+ar32="$root/build/toolchain/bin/powerpc-ibm-aix7.2-ar"
+[[ -f "$root/build/libc32/libc.a" ]] || {
+  echo "mkkit: build/libc32/libc.a missing -- run libc/build.sh --target=powerpc-ibm-aix" >&2
+  exit 1
+}
+work=$(mktemp -d)
+( cd "$work" && "$ar32" x "$root/build/libc32/libc.a" shr.o )
+"$ar32" r "$kit/sysroot/usr/lib/libc.a" "$work/shr.o"
+rm -rf "$work"
+
 # 32-bit crt: clang's 32-bit AIX driver asks for crt0.o/crti.o (the 64-bit
 # driver asks for crt0_64.o/crti_64.o, which mksysroot.sh builds). The
 # sysroot/crt/*_32.c sources are built here at 32-bit width and installed
 # under the 32-bit names.
+#
+# The build MUST carry the kit's 32-bit codegen baseline, read from the very
+# config file installed beside it (single source of truth -- the two cannot
+# drift). clang's default powerpc-ibm-aix emits isel-family instructions
+# (ISA 2.06+) for branchless selects, and crt0's post-main path carries one
+# (iseleq): a guest linking this crt0 SIGILLs (rc 132) on a pre-isel Book-A
+# CPU (qemu-ppc 604/740/750). Reading -mcpu from the config keeps a fresh
+# kit's crt0 isel-free, exactly like every aix-cc -maix32 guest build.
+mcpu32=$(sed -n 's/^-mcpu=\(.*\)$/-mcpu=\1/p' "$root/kit/share/powerpc-ibm-aix.cfg" | head -1)
+[[ -n $mcpu32 ]] || { echo "mkkit: powerpc-ibm-aix.cfg carries no -mcpu= baseline" >&2; exit 1; }
 for f in "$root"/sysroot/crt/*_32.c; do
   [[ -e $f ]] || continue
-  clang --target=powerpc-ibm-aix -O1 -c "$f" \
+  clang --target=powerpc-ibm-aix -O1 "$mcpu32" -c "$f" \
     -o "$kit/sysroot/usr/lib/$(basename "${f%.c}" _32).o"
 done
 

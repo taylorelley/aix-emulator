@@ -14,6 +14,14 @@
 # libc/build.sh) and guest programs build -mcpu=604 via the kit's 32-bit config
 # (kit/share/powerpc-ibm-aix.cfg), so neither carries isel.
 #
+# The KIT must be correct on its own -- this runner does not repair it. Two
+# tools/mkkit.sh fixes make a fresh kit correct, and both are checked below so
+# a stale kit FAILS loudly rather than being papered over:
+#   1. the kit's 32-bit crt0 is built with the kit's own -mcpu= baseline (an
+#      isel crt0 SIGILLs rc=132 in its post-main path on a Book-A CPU);
+#   2. build/libc32/libc.a(shr.o) is installed into the kit sysroot, so a
+#      -maix32 guest build resolves libc from the sysroot with no -L.
+#
 # Exit 0 = every program ran to completion (exit 0) with its expected output.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -33,23 +41,31 @@ tc="$root/build/toolchain/bin/powerpc-ibm-aix7.2"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 fail=0
 
-# --- the kit's 32-bit crt0 must carry the -mcpu=604 baseline (isel-free) ---
-# tools/mkkit.sh builds the kit crt0 from sysroot/crt/crt0_32.c with a bare
-# clang (no -mcpu), so a freshly built kit crt0 contains isel and a guest
-# SIGILLs in crt0's post-main path on a Book-A CPU. Until tools/mkkit.sh passes
-# -mcpu=604 to that build (M5 task-5 flagged gap), ensure the isel-free crt0
-# here. Idempotent: a no-op once the kit crt0 is already isel-free (or once
-# mkkit.sh is fixed).
+# --- the kit itself must be correct (verified, not self-healed) ---
 kitcrt="$root/build/aixkit/sysroot/usr/lib/crt0.o"
-if [[ -f "$kitcrt" ]] && "$tc-objdump" -d "$kitcrt" 2>/dev/null | grep -qE 'isel|7c 63 28 9e'; then
-  echo "note: kit crt0 carries isel -- rebuilding it with -mcpu=604 (mkkit.sh gap; see task-5 report)"
-  clang --target=powerpc-ibm-aix -O1 -mcpu=604 -c "$root/sysroot/crt/crt0_32.c" -o "$kitcrt"
+kitlib="$root/build/aixkit/sysroot/usr/lib/libc.a"
+# 1. isel-free 32-bit crt0. GNU objdump renders an isel in a linked XCOFF as
+#    ".long 0x...", so match the mnemonic and the raw bytes of the two encodings
+#    clang emits (iseleq r3,r3,r5 / isellt).
+if "$tc-objdump" -d "$kitcrt" 2>/dev/null | grep -qE 'isel|7c 63 28 9e|7c 63 20 2e'; then
+  echo "FAIL kit crt0 carries isel -- tools/mkkit.sh must build it with the kit's"
+  echo "     -mcpu= baseline (re-run tools/mkkit.sh)"
+  fail=1
+fi
+# 2. the 32-bit libc is IN the kit sysroot (both widths in one libc.a, as AIX
+#    keeps them), so the guest builds below need no -L.
+if ! "$tc-ar" t "$kitlib" 2>/dev/null | grep -qx shr.o; then
+  echo "FAIL kit sysroot libc.a has no 32-bit shr.o -- tools/mkkit.sh must install"
+  echo "     build/libc32/libc.a(shr.o) (re-run tools/mkkit.sh)"
+  fail=1
 fi
 
 # build one guest: name, source, extra ld args (its /unix import file, if any)
+# No -L: the kit sysroot carries libc.a(shr.o) (checked above), so the 32-bit
+# libc resolves from the sysroot exactly as a real AIX build resolves it.
 build() { # name src [ldarg...]
   local name=$1 src=$2; shift 2
-  "$cc" -maix32 -O1 "$src" "$@" -L"$lib32" -o "$work/$name" 2> "$work/$name.log" \
+  "$cc" -maix32 -O1 "$src" "$@" -o "$work/$name" 2> "$work/$name.log" \
     || { echo "FAIL build $name"; cat "$work/$name.log"; fail=1; return; }
 }
 # run one guest: name, expected final line, expected exit status

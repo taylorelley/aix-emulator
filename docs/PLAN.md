@@ -45,7 +45,19 @@ checks (VM tests optional/manual), licence review of committed facts.
 
 ### Phase 5 (optional)
 32-bit target; "Wine for AIX" research using the `/unix` import boundary
-(libc imports 692 kernel symbols).
+(libc imports 669 kernel symbols; `libc/unix.imp`). Both items are done:
+
+- **32-bit target: done (M5, branch `32bit`, PR #7)** — built across five
+  layers and running natively on the VM, with the milestone goal PARTIALLY
+  achieved and honestly documented: IBM `echo`/`head` work under `LIBPATH`;
+  IBM `cat` produces correct output but exits 132 (a deep 32-bit TP-ABI
+  follow-up, ruled do-not-chase). Details: the M5 phase note in
+  `32bit:docs/PLAN.md`.
+- **"Wine for AIX" research: done (M6)** — decision: not feasible as a build
+  milestone (no prior art; every route hard-blocked). The research confirmed
+  the `/unix` boundary is largely adequate for a Wine-like layer; the two real
+  gaps (dlopen, signal context) were addressed by M2/M4. Routes, blockers and
+  open items: `docs/WINE-FOR-AIX.md`.
 
 ## To-do
 

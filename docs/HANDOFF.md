@@ -54,8 +54,8 @@ branch (run them under `umask 002` -- the `ls -l` check depends on it):
 | Command | Expected |
 |---|---|
 | `tools/check.sh` | all ok (ABI facts, runtime builds) |
-| `tests/aixemu/run.sh` | 7 PASS (IBM libc from `private/`) |
-| `tests/libc/run.sh` | 13 PASS (open libc; the 7 IBM-binary checks need `private/`) |
+| `tests/aixemu/run.sh` | 12 PASS (7 IBM-binary checks from `private/` + the 5 M4 probes; the open-libc probes need `build/libc`) |
+| `tests/libc/run.sh` | 18 PASS (open libc; the 12 aixemu checks need `private/`) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is
 not in either repo. Reinstall it with `vm/README.md` and the ISOs, or copy
@@ -217,6 +217,63 @@ on TODO 2 (sockets).
 
 ### 5. aixemu gaps
 
+M4 (2026-12-09, branch `aixemu-gaps`) closed the signal / system-info /
+users-groups / loader-block gaps against real AIX. The VM record is the
+oracle (probes ksigctx/ksysinfo/kusers/kload0, commit 4da1b43); the
+contracts are in `docs/abi/aixemu.md` and `docs/abi/aixlibc.md`, the
+phase note in `docs/PLAN.md`. Per area:
+
+- [x] **Signal delivery.** Faults now fill the guest AIX `ucontext_t`
+      from the fault frame (gpr[0..31], iar, lr, msr, cr — plus ctr/xer;
+      offsets per `sysroot/abi/sigcontext.facts`), carry the AIX si_code
+      namespace (SEGV 50, ILL 30, TRAP 8) with the fault address at
+      siginfo offset +24 (the si_pid/si_uid slots are not used for
+      faults), and the default action for an unhandled fault is a real
+      death by signal (the aixemu report line is kept for debugging,
+      then SIG_DFL + re-raise; a waiting parent sees WIFSIGNALED).
+      Non-fault delivery (kill/raise/pthread_kill) is byte-identical.
+- [x] **sigaltstack.** Fixed: the ENOMEM was a `stack_t` field-order
+      mismatch — AIX is ss_sp@0/ss_size@8/ss_flags@16 (40 B), Linux
+      ppc64 is ss_sp@0/ss_flags@8/ss_size@16 — converted at the
+      kernel-call boundary. SA_ONSTACK delivery works.
+- [x] **Public `sigaction()`.** Wired for aixlibc guests: a
+      `SYS_rt_sigaction` case in `libc/src/aix/syscall.c` converts
+      musl's request into the `_sigaction` kernel call (musl's 32-byte
+      k_sigaction layout; 8-byte mask crossing; SA_RESTORER stripped).
+      Probe: `tests/aixemu/progs/ksigpub.c`.
+- [x] **Low-memory extent.** The readable window is now 0x0–0x2000000
+      (32 MiB; AIX shows reads succeeding ≥ 16 MiB). Zero-filled, with a
+      fallback to the old 128 KB page-0 window on mapping collision.
+- [x] **_system_configuration / uname / sysconfig.** The ~25 nonzero VM
+      words are static defaults (clock words stay computed: Xint/Xfrac
+      1/1 under qemu's ns mftb); uname: machine `000000000000`,
+      nodename/gethostname `aixemu` with an `AIXEMU_NODENAME` override —
+      the Linux hostname is never read; `sysconfig`/`read_sysconfig`
+      implement the observed shapes (IBM libc's init read_sysconfig no
+      longer ENOSYSes).
+- [x] **users/groups.** Built-in minimal AIX-format database in aixlibc
+      (`libc/src/aix/users.c`): root → `/` + `/usr/bin/ksh`, gid 0 →
+      `system`/`!`, negative lookups NULL + errno 3; the six musl
+      passwd/group readers are dropped from the build; host files are
+      never read (anti-leak proven with a poisoned `AIXEMU_ROOT`). The
+      `socket(1, 80001, ...)` noise was musl's `__nscd_query` — gone.
+- [ ] **Known gaps (deferred, documented):**
+  - `initgroups`/`getgrouplist` still walk the host's `/etc/group`
+    (musl code); `getusershell` family reads the host's `/etc/shells`.
+    Deferred — implement over the built-in table when a consumer
+    appears (the AIX root group list is not derivable from the ruled
+    data, and `initgroups` ends in a `setgroups` kernel call).
+  - `dlopen` for IBM-libc guests: advances past loader callbacks +16
+    (check, 0 = proceed) and +0 (the runtime load — `load()` itself
+    works fully) but dies in the post-load callbacks (+72/+104/+24, a
+    loadquery-style doubling loop ending ENOMEM). Bounded gap;
+    hypothesis list and trace evidence in the M4 task report
+    (`.superagent/sdd/2026-12-09-aixemu-gaps/task-6-report.md`).
+    dlopen(nonexistent) ends ENOSYS under aixemu vs AIX's ENOENT.
+  - `load_module`'s `parse()` still `die`s on a malformed runtime XCOFF
+    (a corrupt runtime load crashes the loader instead of erroring —
+    v1 edge).
+  - `sysconf` processor counts are host-derived (ruling 6 — harmless).
 - [ ] C++ static constructors: the runtime `ctors` test fails under aixemu
       with any libc. The likely cause is module init/term ordering in the
       exec initialisation routine.
@@ -236,7 +293,9 @@ on TODO 2 (sockets).
 - `libc/build.sh --probe` compiles without linking, which is a quick way to
   check for errors.
 - Override a musl file by putting a copy at the same path under `libc/src/`.
-  For AIX-only code use `libc/src/aix/`. Source edits to musl go through
+  For AIX-only code use `libc/src/aix/`. To replace several musl files at
+  once (users/groups), drop them from the build list instead -- see
+  `libc/build.sh` and `libc/README.md`. Source edits to musl go through
   `libc/patch-stage.py` (EDITS list).
 - If a kernel function is re-exported without the `syscall3264` class, the
   loader treats it as data and the program jumps to 0.

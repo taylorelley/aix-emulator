@@ -301,6 +301,10 @@ static int parse(struct lmod *m)
 	m->imp_base = xmalloc(sizeof(char *) * (m->nimp ? m->nimp : 1));
 	m->imp_mem = xmalloc(sizeof(char *) * (m->nimp ? m->nimp : 1));
 	m->deps = xmalloc(sizeof(struct lmod *) * (m->nimp ? m->nimp : 1));
+	/* zero the dep slots: deps[0] is never written (the dep loop starts
+	 * at 1 -- imp 0 is the path list) and find_export_in walks every
+	 * slot (kloader-dl exposed the garbage pointer) */
+	memset(m->deps, 0, sizeof(struct lmod *) * (m->nimp ? m->nimp : 1));
 	char *p = (char *)ldr + impoff;
 	for (int i = 0; i < m->nimp; i++) {
 		for (int j = 0; j < 3; j++) {   /* path list, base, member */
@@ -406,6 +410,53 @@ static struct lsym *find_export_in(struct lmod *m, const char *name, int depth,
 	return 0;
 }
 
+/* ---- running-libc import binding (task 3, design choice (a')) ----
+ * A loaded module's libc.a imports bind to the RUNNING libc's own
+ * exports: dlopen runs inside the running libc, so its exports are
+ * resolvable relative to its own image -- no second mapping, no
+ * duplicated state (a file-based binding would double-map libc and
+ * leave the copy's /unix imports unbound, so its printf would still
+ * fault). The literal self-parse (bounded backwards scan for the XCOFF
+ * magic, parse the module's own loader section) is impossible under
+ * aixemu: map_module maps text+data only -- the file image and the
+ * loader section are not in guest memory (aixemu/xcoff.c) -- so the
+ * table is built at link time instead: libc/build.sh nm's the linked
+ * module and generates the export table (name -> link-time value)
+ * relative to an anchor; the runtime delta = &anchor - anchor vaddr.
+ * Every export a program can import is a .data/.bss symbol (function
+ * descriptor or data), so one data-section delta covers the table.
+ *
+ * Binding order (plan): mini-loader tree first (dep module, then the
+ * open's deferred tree search), then the running libc; /unix imports
+ * stay unresolved (v1: no guest-side /unix symbol table). */
+struct aixlibc_xport {
+	const char *name;
+	unsigned long vaddr;
+};
+extern const struct aixlibc_xport __aixlibc_xport[];
+extern const unsigned long __aixlibc_xport_anchor;
+extern const unsigned int __aixlibc_xport_count;
+
+static char __aix_export_anchor;   /* vaddr baked in by libc/build.sh */
+
+static unsigned long self_export(const char *name)
+{
+	unsigned int lo = 0, hi = __aixlibc_xport_count;
+	unsigned long d = (unsigned long)&__aix_export_anchor -
+		__aixlibc_xport_anchor;
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+		int c = strcmp(__aixlibc_xport[mid].name, name);
+		if (c == 0)
+			return __aixlibc_xport[mid].vaddr + d;
+		if (c < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return 0;
+}
+
 /* Resolve an import: from its import file's module, else deferred
  * (search the open's tree -- the aixemu model). /unix imports stay
  * unresolved in v1 (no guest-side /unix symbol table; file header). */
@@ -431,6 +482,14 @@ static unsigned long resolve(struct lmod *m, struct lsym *y, int depth)
 		struct lsym *e = find_export_in(m, y->name, 0, &owner);
 		if (e)
 			a = export_addr(owner, e, depth);
+	}
+	if (!a) {
+		/* then the running libc's own exports (task 3 binding
+		 * order): libc.a-sourced or source-less (deferred) imports */
+		int src = f == 0 || (f < m->nimp &&
+			(!m->imp_base[f][0] || !strcmp(m->imp_base[f], "libc.a")));
+		if (src)
+			a = self_export(y->name);
 	}
 	y->addr = a;
 	y->resolved = 1;
@@ -870,9 +929,13 @@ void *dlopen(const char *path, int flags)
 	void *img;
 	long h = __aix_loader_open(path, &img);
 	if (h < 0) {
+		/* capture errno before any other call (dl_modname/strerror
+		 * could otherwise clobber it -- the oracle's errno values
+		 * are part of the contract) */
+		int e = errno;
 		char name[256];
 		dl_modname(path, name, sizeof name);
-		if (errno == ENOENT)
+		if (e == ENOENT)
 			/* obs 9: catalog-style message for a failed module
 			 * load. The recorded oracle text ends "System error..."
 			 * (the record truncates); reproduced as recorded,
@@ -880,7 +943,7 @@ void *dlopen(const char *path, int flags)
 			dl_seterr("0509-022 Cannot load module %s. / 0509-026 System error...", name);
 		else
 			/* obs 10: EACCES -> "Permission denied" (strerror) */
-			dl_seterr("%s", strerror(errno));
+			dl_seterr("%s", strerror(e));
 		return 0;
 	}
 	dl_err_msg = 0;   /* obs 1: dlerror null after a successful dlopen */

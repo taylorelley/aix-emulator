@@ -414,6 +414,16 @@ int main(int argc, char **argv)
 	ck(pgreetf != 0, "dlsym(ph, greet): %p (function descriptor, obs 4)", pgreetf);
 	void *pcnt = dlsym(ph, "greet_count");
 	ck(pcnt != 0, "dlsym(ph, greet_count): %p (data export, obs 5)", pcnt);
+	/* pin the EXACT oracle relationships (obs 4/5): the oracle's
+	 * dlsym(h,"greet") was dataorg+8 and the data export was dataorg */
+	memset(buf, 0, sizeof buf);
+	__aix_loader_info((long)ph, buf);
+	struct kmod_info *pli = (struct kmod_info *)buf;
+	ck(pcnt == pli->dataorg,
+	   "data export %p == dataorg %p (obs 5 exact)", pcnt, pli->dataorg);
+	ck((char *)pgreetf == (char *)pli->dataorg + 8,
+	   "greet descriptor %p == dataorg+8 %p (obs 4 exact)",
+	   pgreetf, (char *)pli->dataorg + 8);
 	void *pmiss = dlsym(ph, "kloader_nosuch_symbol");
 	pm = dlerror();
 	ck(pmiss == 0 && pm && streq(pm, "Function not implemented (kloader_nosuch_symbol)"),

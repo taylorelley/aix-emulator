@@ -91,6 +91,7 @@ build k32kcall "$progs/k32kcall.c" -Wl,-bI:"$progs/k32kcall.imp"
 build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
 build k32fs   "$progs/k32fs.c"
 build k32sig  "$progs/k32sig.c"
+build k32sa   "$progs/k32sa.c"  -Wl,-bI:"$progs/k32sa.imp"
 # k32str exercises the FULL plain string-name set the 64-bit side provides
 # (piece 3: strcmp/strcpy/memcpy/strcat; piece 4: memmove/strncpy/strncat/
 # bcopy) that the 32-bit shr.o did not export until M5 task 5 pieces 3+4.
@@ -112,6 +113,7 @@ run k32cfg   "k32cfg: done"  0
 run k32kcall "k32kcall: done" 0
 run k32kload "k32kload: done" 0
 run k32sig   "k32sig: done"  0
+run k32sa    "k32sa: done"   0
 run k32str    "k32str: done"  0
 run k32strdf  "k32str: done"  0
 

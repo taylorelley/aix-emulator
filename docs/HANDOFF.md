@@ -75,9 +75,17 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
 - **Limits:** libc is multi-threaded for the implemented pthread API (TODO
   1 below), but there is no `__thread`/TLS yet -- no
-  `pthread_setspecific`/`pthread_getspecific` (the runtime `cxx` test's
-  `std::thread` needs them) -- and no 32-bit libc. The runtime `net` test
-  remains blocked on the sockets TODO (`accept1` etc.).
+  `pthread_setspecific`/`pthread_getspecific` -- and no 32-bit libc.
+  VM session 2026-12-09: 9 of the 11 runtime tests pass on real AIX
+  7.2 TL4 SP2 under our open libc via `LIBPATH` (`libc`, `ctors`,
+  `threads`, `headers`, `jmp`, `math`, `int128`, `net`, `args`). The two
+  failures are the documented gaps above: `cxx` (pthread_setspecific /
+  pthread_getspecific -- TLS keys) and `shlib` (dlopen -- M2, TODO 3).
+  `LIBPATH` applies to every exec, including the test harness's own
+  helpers: 32-bit tools (`sh`, `tail`) resolve `libc.a(shr.o)` and fail
+  against a 64-bit-only archive (loader error 0509-152), so run the
+  64-bit tests as builtins-only inline loops under `LIBPATH` (TODO 6
+  covers 32-bit).
 
 ## TODO, in priority order
 
@@ -172,6 +180,9 @@ on TODO 2 (sockets).
 - [ ] Fix the dispatcher in `libc/src/aix/syscall.c` and aixemu's handlers to
       match what the probes show.
 - [ ] Get the runtime `net` test passing under aixemu and on the VM.
+      Progress 2026-12-09: the `net` test passes on the VM under our open
+      libc via `LIBPATH` (VM session 2026-12-09; see *Limits* above for the
+      9-of-11 headline and the `LIBPATH`/builtins-only mechanism note).
 
 ### 3. dlopen / load
 

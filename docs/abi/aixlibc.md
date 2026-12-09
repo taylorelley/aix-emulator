@@ -138,6 +138,10 @@ oracle. Contracts:
   `*fromlen`=16). Raw-vs-public difference: the raw kernel entry sets
   `sin_len`=16; IBM libc's public `recvfrom` leaves `sin_len`=0. Everything
   else is byte-identical.
+- Implementation note: aixemu's handlers fill the sender address on
+  connected TCP too, via a `getpeername` fallback for the POSIX-facing
+  gates (POSIX leaves the address unspecified there) — see
+  `docs/abi/aixemu.md`.
 - `fromlen` is honoured as in-capacity: in=0 → no fill, out=0 (AIX does
   *not* report the needed length like Linux); in=4 → partial fill
   (`sin_len`/family/port written, addr left 0), out=16; in≥16 → full fill,

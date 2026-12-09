@@ -1,25 +1,26 @@
 #!/bin/sh
-# aixkit C/C++ compiler driver for 64-bit AIX. Invoked as aix-cc or aix-c++.
+# aixkit C/C++ compiler driver. Invoked as aix-cc or aix-c++.
 # AIXKIT_CLANG overrides the host clang (default: clang on PATH).
 #
-# -maix64 (GCC's AIX mode flag) and -q64 (IBM XL's) are accepted and dropped:
-# the kit always targets 64-bit AIX, and clang rejects -maix64 when it checks
-# it against the host default triple before the config's --target applies.
-# 32-bit requests are refused.
+# Width selection: -maix64/-q64 select the 64-bit config (the default);
+# -maix32/-q32 select the 32-bit config. The flags are accepted and
+# dropped: clang rejects -maix32/-maix64 when it checks them against the
+# host default triple before the config's --target applies.
 kit=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 clang=${AIXKIT_CLANG:-clang}
 case $(basename "$0") in
   *c++|*++) mode=--driver-mode=g++ ;;
   *)        mode= ;;
 esac
+cfg=powerpc64-ibm-aix
 first=1
 for a in "$@"; do
   if [ "$first" = 1 ]; then set --; first=0; fi
   case $a in
-    -maix64|-q64) ;;
-    -maix32|-q32) echo "aix-cc: 32-bit AIX is not supported (64-bit only)" >&2; exit 1 ;;
+    -maix64|-q64) cfg=powerpc64-ibm-aix ;;
+    -maix32|-q32) cfg=powerpc-ibm-aix ;;
     *) set -- "$@" "$a" ;;
   esac
 done
 export AIXKIT_CLANG="$clang"
-exec "$clang" $mode --config="$kit/share/aixkit/powerpc64-ibm-aix.cfg" "$@"
+exec "$clang" $mode --config="$kit/share/aixkit/$cfg.cfg" "$@"

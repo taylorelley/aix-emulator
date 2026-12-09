@@ -203,8 +203,8 @@ static long k_setgroups(long n, long l) { return kret(lsys2(SYS_setgroups_, n, l
 static long k_sync(void) { lsys0(SYS_sync_); return 0; }
 
 /* ---- signal state: sigsuspend/sigpending use the AIX sigset layout
- * (signal s is bit s-1 of word 0); sigaltstack's stack_t is
- * {void *ss_sp; size_t ss_size; int ss_flags} as on Linux. */
+ * (signal s is bit s-1 of word 0). sigaltstack's stack_t differs in field
+ * order between AIX and Linux and needs a layout conversion (k_sigaltstack). */
 u64 aixemu_set_a2l(const u64 *aset);
 void aixemu_set_l2a(u64 l, u64 *aset);
 static long k_sigsuspend(long set)
@@ -220,10 +220,34 @@ static long k_sigpending(long set)
 		aixemu_set_l2a(l, (u64 *)set);
 	return kret(r);
 }
+
+/* AIX stack_t (sysroot structs/sigaltstack.h, 40 bytes) is
+ * {void *ss_sp; unsigned long ss_size; int ss_flags} -- ss_size @+8,
+ * ss_flags @+16. Linux ppc64 stack_t (qemu-ppc64 target_sigaltstack) is
+ * {void *ss_sp; int ss_flags; size_t ss_size} -- ss_flags @+8, ss_size
+ * @+16. The host sigaltstack (syscall 185, served inside qemu-ppc64's
+ * target_restore_altstack) reads the Linux order, so the guest's AIX struct
+ * must be reordered into it at this boundary, and the old state back. Passing
+ * the AIX layout through made the host read ss_size from the guest's ss_flags
+ * slot (0) and reject the install with ENOMEM -- and on big-endian ppc64 any
+ * ss_size < 2^32 has its high word (read here as ss_flags) zero, so every
+ * install failed, 64 KB and 1 MB alike. SS_ONSTACK/SS_DISABLE are 1/2 on both
+ * sides, so only the field order differs. */
 static long k_sigaltstack(long ss, long old)
 {
-	/* AIX SS_ONSTACK 1, SS_DISABLE 2 (Linux 1, 2) */
-	return kret(lsys2(SYS_sigaltstack_, ss, old));
+	struct { void *sp; int flags; unsigned long size; } lss = {0}, lold = {0};
+	if (ss) {
+		lss.sp = *(void **)ss;
+		lss.size = *(unsigned long *)(ss + 8);
+		lss.flags = *(int *)(ss + 16);
+	}
+	long r = lsys2(SYS_sigaltstack_, ss ? (long)&lss : 0, old ? (long)&lold : 0);
+	if (r >= 0 && old) {
+		*(void **)old = lold.sp;
+		*(unsigned long *)(old + 8) = lold.size;
+		*(int *)(old + 16) = lold.flags;
+	}
+	return kret(r);
 }
 
 /* ---- kernel threads (verified on AIX 7.2, docs/abi/aixlibc.md):

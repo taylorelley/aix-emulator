@@ -33,6 +33,17 @@ static long ret(long r)
 /* timestruc_t: {time_t tv_sec; int tv_nsec} (aixemu.md: incinterval) */
 struct tstruc { long s; int ns; int pad; };
 
+/* musl's rt_sigaction request/response buffer (its src/internal/ksigaction.h
+ * with SA_RESTORER defined on this target): handler @0, flags @8, restorer
+ * @16, mask[2] @24. Offsets confirmed in the compiled musl
+ * (build/libc/obj/signal_sigaction.c.o). */
+struct musl_ksa { unsigned long handler, flags, restorer, mask[2]; };
+
+/* AIX struct sigaction for the _sigaction kernel call (aixemu/proc.c
+ * k_sigaction): handler @0, sa_mask @8 (4 words, signal s = bit s-1 of
+ * word 0), int sa_flags @40; 48 bytes. */
+struct aix_sigaction { unsigned long handler, mask[4]; int flags, pad; };
+
 static long brk_cur;
 
 long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
@@ -219,6 +230,36 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	}
 	case SYS_poll: return R(__k__poll((void *)a, b, c));
 
+	case SYS_rt_sigaction: {
+		/* musl's __libc_sigaction request -> the AIX _sigaction kernel
+		 * call (which aixemu implements, including readback). Signal
+		 * numbers and sa_flags are already AIX values (the staged
+		 * headers carry them); musl's sa_handler/sa_sigaction union
+		 * needs no split -- the kernel's delivery trampoline calls
+		 * every handler with (sig, siginfo *, ucontext *), and
+		 * SIG_DFL/SIG_IGN (handler 0/1) pass through as-is. Only
+		 * SA_RESTORER (0x04000000) is a Linux-ism musl ORs into the
+		 * flags: drop it, so the kernel stores and reads back exactly
+		 * the AIX flags the guest set. */
+		struct musl_ksa *ksa = (struct musl_ksa *)b, *ko = (struct musl_ksa *)c;
+		struct aix_sigaction act, oact;
+		if (ksa) {
+			act.handler = ksa->handler;
+			act.mask[0] = ksa->mask[0];
+			act.mask[1] = act.mask[2] = act.mask[3] = 0;
+			act.flags = (int)(ksa->flags & ~0x04000000UL);
+			act.pad = 0;
+		}
+		memset(&oact, 0, sizeof oact);
+		r = __k__sigaction(a, ksa ? &act : 0, ko ? &oact : 0);
+		if (!r && ko) {
+			ko->handler = oact.handler;
+			ko->flags = (unsigned long)oact.flags;
+			ko->mask[0] = oact.mask[0];
+			ko->mask[1] = 0;
+		}
+		return R(r);
+	}
 	case SYS_rt_sigprocmask: return R(__k_sigprocmask(a, (void *)b, (void *)c));
 	case SYS_rt_sigsuspend: return R(__k__sigsuspend((void *)a));
 	case SYS_rt_sigpending: return R(__k__sigpending((void *)a));

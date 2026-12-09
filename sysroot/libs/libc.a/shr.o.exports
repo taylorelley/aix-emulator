@@ -19,6 +19,25 @@ ___memmove XO 0xf000
 ___memcpy XO 0xf000
 ___fill XO 0xf800
 ___strcpy XO 0xfc00
+# --- open-libc additions (M5 task 5 piece 3): NOT in AIX's shr.o ---
+# AIX's shr.o reaches strcmp/strcpy/memcpy/strcat only as the millicode XO
+# imports above (___strcmp 0xdc00, ___strcpy 0xfc00, ___memcpy/___memmove
+# 0xf000); IBM compilers inline them via <string.h> builtins, so AIX never
+# exports the plain names. But clang's powerpc-ibm-aix target emits a plain
+# .strcmp/.strcpy/.memcpy/.strcat call for explicit uses, and the loader matches
+# a ".X" reference against a plain "X" export -- which shr.o did not provide,
+# so a 32-bit guest calling them failed to link (measured: strcmp/strcpy/
+# memcpy/strcat unresolved; strlen/memset/memcmp/... fine, because those plain
+# names AIX *does* export). musl's own objects already define these plain names
+# (as data symbols beside the .X text), so exporting them here is all that is
+# needed -- no separate string member (one would collide with musl's). DS
+# matches the class of the plain string names AIX's shr.o does export (strlen,
+# memset, memcmp, ...). The 64-bit side provides the same names via
+# libc.a(string_64.o); this brings the 32-bit shr.o to parity.
+strcmp DS
+strcpy DS
+memcpy DS
+strcat DS
 _nx_crb_send32 XO 0x8800
 _environ UA
 _errno UA

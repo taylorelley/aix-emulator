@@ -91,6 +91,11 @@ build k32kcall "$progs/k32kcall.c" -Wl,-bI:"$progs/k32kcall.imp"
 build k32kload "$progs/k32kload.c" -Wl,-bI:"$progs/k32kload.imp"
 build k32fs   "$progs/k32fs.c"
 build k32sig  "$progs/k32sig.c"
+# k32str exercises the plain string names (strcmp/strcpy/memcpy/strcat) that
+# the 32-bit shr.o did not export until M5 task 5 piece 3. -fno-builtin forces
+# a real external .X reference for each (default codegen inlines strcpy/strcat
+# and lowers memcpy to the ___memmove millicode, which would not test them).
+build k32str  "$progs/k32str.c"  -fno-builtin
 build t32echo "$progs/tools32_echo.c"
 build t32head "$progs/tools32_head.c"
 build t32cat  "$progs/tools32_cat.c"
@@ -101,6 +106,7 @@ run k32cfg   "k32cfg: done"  0
 run k32kcall "k32kcall: done" 0
 run k32kload "k32kload: done" 0
 run k32sig   "k32sig: done"  0
+run k32str   "k32str: done"  0
 
 # k32fs needs real files: a file of a known size and a directory holding it.
 mkdir "$work/d"

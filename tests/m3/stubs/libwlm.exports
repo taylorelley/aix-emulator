@@ -1,0 +1,12 @@
+# Import-side stub fixture for the M3 load tests (Task 7) — see
+# libcorcfg.exports for the provenance note. The REAL libwlm.a exists
+# in private/sysroot/usr/lib, but it imports the wave-5-deferred
+# rs_init/rs_op from libc.a, which pulls unresolved imports into the
+# run; the load test stubs libwlm instead so ps's own imports are what
+# get resolved. Names imported by ps from libwlm.a(shr_64.o) (measured
+# on ps's loader section).
+wlm_set DS
+wlm_initialize DS
+wlm_getclassname DS
+wlm_get_thrdinfo DS
+wlm_get_procinfo DS

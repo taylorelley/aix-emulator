@@ -209,16 +209,16 @@ void aixemu_set_a2l(const void *aset, void *lset);
 void aixemu_set_l2a(const void *lset, void *aset);
 static long k_sigsuspend(long set)
 {
-	u32 l[2] = {0, 0};	/* the kernel sigset: 8 bytes at both widths */
-	aixemu_set_a2l((const void *)set, l);
-	return kret(lsys2(SYS_rt_sigsuspend_, l, 8));
+	u64 l = 0;	/* the kernel sigset: 8 bytes at both widths (see proc.c) */
+	aixemu_set_a2l((const void *)set, &l);
+	return kret(lsys2(SYS_rt_sigsuspend_, &l, 8));
 }
 static long k_sigpending(long set)
 {
-	u32 l[2] = {0, 0};
-	long r = lsys2(SYS_rt_sigpending_, l, 8);
+	u64 l = 0;
+	long r = lsys2(SYS_rt_sigpending_, &l, 8);
 	if (r >= 0)
-		aixemu_set_l2a(l, (void *)set);
+		aixemu_set_l2a(&l, (void *)set);
 	return kret(r);
 }
 static long k_sigaltstack(long ss, long old)

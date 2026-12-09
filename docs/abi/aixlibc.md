@@ -32,6 +32,34 @@ on the AIX VM. No IBM code is reproduced. Measured layouts are in
 | `__lc_ctype`, `__lc_ctype_ptr` | `isalpha` etc. macros: `obj->mask[c]`, `obj->upper[c]`, `obj->lower[c]` for 0 ≤ c ≤ 256; `iswalpha` macros use `max_wc`, `qmask`, `qidx` | handle 24 bytes, `obj` at 0; `_LC_ctype_t` 144 bytes |
 | `__lc_charmap`, `__lc_charmap_ptr` | `MB_CUR_MAX` = `obj->cm_mb_cur_max` | `_LC_charmap_t` 160 bytes, `cm_mb_cur_max` at 104 |
 | `__setjmp` | IBM's static setjmp/longjmp stubs (below) | array of code addresses |
+| `sys_errlist`, `sys_nerr` | `sys_errlist[err]` / `err <= sys_nerr` idiom | `char *` table, 128 slots (errno 0..127); `sys_nerr` = 127, the highest valid index *(assumed)* |
+| `sys_siglist` | `sys_siglist[sig]` | `char *` table, 65 slots (signal 0..64, `_NSIG`) *(assumed)* |
+
+## Wave 1 exports (missing-exports plan, Task 0)
+
+`libc/src/aix/wave1.c` provides the three quick-win families that unblock
+15 IBM 64-bit programs (missing-exports usage analysis, wave 1): `rpmatch`,
+`sys_errlist`/`sys_nerr`/`sys_siglist` and the `_B1_load` stub. Facts:
+
+- Export classes match AIX's list (`sysroot/libs/libc.a/shr_64.o.exports`):
+  the three table symbols are `RW` data, `rpmatch` and `_B1_load` are `DS`
+  functions (verified on the built `shr_64.o`).
+- `sys_errlist`/`sys_nerr`: indexed by the AIX errno value
+  (`sysroot/abi/macros.facts`: EPERM 1 ... EOVERFLOW 127); `sys_nerr` is
+  the highest valid index, so `err <= sys_nerr` never reads past the
+  table. The strings are the public AIX/BSD ones *(assumed)* — not yet
+  recorded as measured facts; a VM probe can tighten them (the probe
+  `tests/aixemu/progs/m3wave1.c` checks EPERM/ENOENT/EINVAL/ECONNREFUSED/
+  ENOSYS). Undefined errno slots and slot 0 carry fallback strings, never
+  NULL.
+- `sys_siglist`: indexed by the AIX signal number (macros.facts: SIGHUP 1
+  ... SIGVTALRM 34), sized to the headers' `_NSIG` (65); standard BSD-style
+  strings *(assumed)*, fallback strings for undefined slots.
+- `rpmatch`: POSIX first-character semantics *(assumed)* — "y"/"Y" → 1,
+  "n"/"N" → 0, anything else (including NULL and "") → -1.
+- `_B1_load`: undocumented internal (the batch/cron job loader imported by
+  at/atq/atrm/cronadm/crontab/ipcs/ps/cron; no header declares it). TODO #4
+  allows ENOSYS stubs: it returns -1 and sets `ENOSYS` *(assumed)*.
 
 ## getc/putc macros
 

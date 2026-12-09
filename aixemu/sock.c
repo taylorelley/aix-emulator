@@ -153,7 +153,8 @@ long k__esendto(long fd, long buf, long len, long flags, long addr, long alen)
  * and Linux TCP recvmsg does not either (msg_namelen stays 0; measured on
  * kernel 6.14, both ends of a connected pair; UDP is filled by the kernel).
  * aixemu fills it POSIX-style via a getpeername fallback when the kernel
- * left it empty, so the ksocket-io from-address check passes. */
+ * left it empty, so the ksocket-io from-address check passes. A fromlen
+ * smaller than the peer address is reported capped (no over-report). */
 long k__enrecvfrom(long fd, long buf, long len, long flags, long from, long fromlenp)
 {
 	unsigned *fl = (unsigned *)fromlenp;
@@ -168,64 +169,83 @@ long k__enrecvfrom(long fd, long buf, long len, long flags, long from, long from
 			u8 lbuf[SA_MAX];
 			unsigned pl = SA_MAX;
 			if (lsys3(SYS_getpeername_, fd, (long)lbuf, (long)&pl) >= 0) {
-				memcpy((void *)from, lbuf, pl < cap ? pl : cap);
-				*fl = pl;
-				sa_out((void *)from, pl);
+				unsigned n = pl < cap ? pl : cap;
+				memcpy((void *)from, lbuf, n);
+				*fl = n;
+				sa_out((void *)from, n);
 			}
 		}
 	}
 	return r;
 }
 
-/* AIX struct msghdr == Linux layout (VM probe 2026-12-09: 2-iov transfer
- * exact), except msg_iovlen: AIX int at +24, Linux size_t — the +28 padding
- * must be zero (true for a zero-initialised msghdr; zero-extended anyway).
- * msg_name, if set, is an AIX sockaddr: converted into a stack copy for
- * sendmsg; recvmsg lets Linux fill the caller's buffer and restores sa_len
- * afterwards. */
-struct lmsghdr {
+/* The msghdr layouts DIFFER. AIX (48 bytes): name@+0, namelen@+8 (u32),
+ * iov@+16, iovlen@+24 (int), control@+32, controllen@+40 (unsigned),
+ * flags@+44 (int). Kernel/qemu (56 bytes — musl's __pad1/__pad2 split and
+ * sendmsg.c zeroing them prove it, as does qemu's target_msghdr):
+ * name@+0, namelen@+8 (4), iov@+16, iovlen@+24 (8), control@+32,
+ * controllen@+40 (8), flags@+48 (4). Passing the AIX struct straight
+ * through would make the kernel read (controllen<<32)|flags as
+ * msg_controllen and write msg_flags 4 bytes past the struct (observed:
+ * SIGSEGV in the ksocket-io msg_flags check). Convert: zero-extend
+ * iovlen/controllen, flags +44 -> +48, and after recvmsg copy
+ * namelen/controllen/flags back to the AIX offsets. Control messages
+ * beyond this plumbing are out of scope (SCM_RIGHTS untested; an AIX
+ * cmsghdr is 12 bytes vs qemu's 16-byte target_cmsghdr — qemu skips cmsg
+ * conversion below 16). */
+struct kmsghdr {
 	void *name;     /* +0 */
 	u32 namelen;    /* +8 */
 	u32 pad;        /* +12 */
 	void *iov;      /* +16 */
 	u64 iovlen;     /* +24 */
 	void *control;  /* +32 */
-	u32 controllen; /* +40 */
-	u32 flags;      /* +44 */
+	u64 controllen; /* +40 */
+	u32 flags;      /* +48 */
+	u32 pad2;       /* +52 */
 };
 
-static void msg_in(struct lmsghdr *m, const struct lmsghdr *src, u8 *sav)
+static void msg_in(struct kmsghdr *m, const u8 *src)
 {
-	memcpy(m, src, sizeof *m);
-	m->iovlen = *(const u32 *)((const u8 *)src + 24); /* zero-extend AIX int */
-	if (m->name && m->namelen) {
-		unsigned ll;
-		m->name = sa_in(sav, m->name, m->namelen, &ll);
-		m->namelen = ll;
-	}
+	m->name = *(void **)(src + 0);
+	m->namelen = *(const u32 *)(src + 8);
+	m->pad = 0;
+	m->iov = *(void **)(src + 16);
+	m->iovlen = *(const u32 *)(src + 24);      /* zero-extend AIX int */
+	m->control = *(void **)(src + 32);
+	m->controllen = *(const u32 *)(src + 40);  /* zero-extend AIX unsigned */
+	m->flags = *(const u32 *)(src + 44);       /* AIX +44 -> kernel +48 */
+	m->pad2 = 0;
 }
 
 long k__esendmsg(long fd, long msg, long flags)
 {
-	struct lmsghdr m;
+	struct kmsghdr m;
 	u8 sav[SA_MAX];
-	msg_in(&m, (const struct lmsghdr *)msg, sav);
+	msg_in(&m, (const u8 *)msg);
+	if (m.name && m.namelen) {
+		unsigned ll;
+		m.name = sa_in(sav, m.name, m.namelen, &ll);
+		m.namelen = ll;
+	}
 	return kret(lsys3(SYS_sendmsg_, fd, (long)&m, mflags(flags)));
 }
 
 long k__enrecvmsg(long fd, long msg, long flags)
 {
-	struct lmsghdr m;
-	/* msg_name here is the caller's output buffer: Linux fills it directly
-	 * (no input conversion); sa_len is restored afterwards. */
-	memcpy(&m, (const struct lmsghdr *)msg, sizeof m);
-	m.iovlen = *(const u32 *)((const u8 *)msg + 24); /* zero-extend AIX int */
+	struct kmsghdr m;
+	msg_in(&m, (const u8 *)msg);
+	/* msg_name here is the caller's output buffer: the kernel fills it
+	 * directly (no input conversion); sa_len is restored afterwards. */
 	long r = lsys3(SYS_recvmsg_, fd, (long)&m, flags);
 	if (r < 0)
 		return kret(r);
 	if (m.name && m.namelen)
 		sa_out(m.name, m.namelen);
-	memcpy((void *)msg, &m, sizeof m); /* msg_namelen, msg_flags back */
+	u8 *dst = (u8 *)msg;
+	*(u32 *)(dst + 8) = (u32)m.namelen;
+	*(u32 *)(dst + 40) = (u32)m.controllen;
+	*(u32 *)(dst + 44) = m.flags;
 	return r;
 }
 

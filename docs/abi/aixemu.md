@@ -89,9 +89,21 @@ two through from the kernel as AIX does; treated as the n-variants
   byte restored to the actual length (BSD convention; VM probe: len=16
   in/out). A `sockaddr_un` addrlen is capped to Linux's 110 bytes (Linux
   rejects a larger one with EINVAL; an AIX `sockaddr_un` is 1026).
-- **msghdr**: AIX == Linux layout (VM probe: 2-iov transfer exact), except
-  `msg_iovlen`: AIX `int` at +24, Linux `size_t` — aixemu zero-extends it
-  (the +28 padding must be zero, true for a zero-initialised msghdr).
+- **msghdr**: the layouts DIFFER. AIX is 48 bytes (msg_iovlen `int` at
+  +24, msg_controllen `unsigned` at +40, msg_flags `int` at +44); the
+  kernel/qemu struct is 56 bytes (msg_iovlen 8 bytes at +24,
+  msg_controllen 8 bytes at +40, msg_flags at +48 — proven by musl's
+  `__pad1`/`__pad2` split with sendmsg.c zeroing the pads, and by qemu's
+  `target_msghdr`). Passing the AIX struct through would make the kernel
+  read `(controllen<<32)|flags` as msg_controllen and write msg_flags 4
+  bytes past the struct (observed: SIGSEGV). aixemu converts: it
+  zero-extends iovlen/controllen, moves flags +44→+48, and after recvmsg
+  copies namelen/controllen/flags back to the AIX offsets. Control
+  messages beyond this plumbing are out of scope: SCM_RIGHTS is untested,
+  an AIX cmsghdr is 12 bytes vs qemu's 16-byte target_cmsghdr, and qemu
+  skips cmsg conversion below 16 bytes.
+- `_ensendmsg` and `_erecvmsg` are imported by AIX's libc but are not in
+  kernel.h (our libc never binds them); unimplemented — not a gap.
 - **options**: AIX `SO_*` numbers differ from Linux (sysroot `sys/socket.h`
   AIX-marked values); aixemu translates them (`SO_REUSEADDR` 4→2,
   `SO_KEEPALIVE` 8→9, `SO_TYPE` 4104→3, `SO_ERROR` 4103→4, ...).

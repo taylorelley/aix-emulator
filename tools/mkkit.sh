@@ -2,8 +2,10 @@
 # Assemble a relocatable aixkit toolchain into build/aixkit (or $1).
 #   tools/mkkit.sh [PREFIX]
 # Requires: build/toolchain (tools/build-binutils.sh), build/sysroot
-# (tools/mksysroot.sh), build/libc32 (libc/build.sh --target=powerpc-ibm-aix,
-# for the kit's 32-bit libc.a member).
+# (tools/mksysroot.sh). Optional: build/libc32 (libc/build.sh
+# --target=powerpc-ibm-aix) -- when present, its shr.o joins the kit's
+# libc.a so the kit resolves BOTH widths; without it the kit is 64-bit-only
+# and mkkit says so loudly (see the 32-bit member section below).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,15 +53,27 @@ sed -i 's#^--sysroot=.*#--sysroot=<CFGDIR>/../../sysroot32#' "$kit/share/aixkit/
 # references unless the caller adds an explicit -L to the 32-bit build
 # directory. Install the 32-bit member here so a fresh kit resolves BOTH
 # widths out of its own sysroot, as AIX does.
+#
+# The member is OPTIONAL, not a precondition: .github/workflows/ci.yml
+# assembles the kit straight after mksysroot.sh without ever building a libc
+# (CI is a 64-bit smoke test -- check.sh's ABI/decl checks plus one 64-bit
+# link smoke; no emulator, no 32-bit guests), so requiring build/libc32 here
+# turns a fresh checkout red. When the 32-bit libc IS built -- the order
+# documented in docs/HANDOFF.md, which builds both libc widths before mkkit --
+# the kit carries both widths as AIX does; when it is not, the kit is
+# 64-bit-only and mkkit WARNES about it, because a 64-bit-only kit is a fact
+# worth seeing rather than something to swallow silently.
 ar32="$root/build/toolchain/bin/powerpc-ibm-aix7.2-ar"
-[[ -f "$root/build/libc32/libc.a" ]] || {
-  echo "mkkit: build/libc32/libc.a missing -- run libc/build.sh --target=powerpc-ibm-aix" >&2
-  exit 1
-}
-work=$(mktemp -d)
-( cd "$work" && "$ar32" x "$root/build/libc32/libc.a" shr.o )
-"$ar32" r "$kit/sysroot/usr/lib/libc.a" "$work/shr.o"
-rm -rf "$work"
+if [[ -f "$root/build/libc32/libc.a" ]]; then
+  work=$(mktemp -d)
+  ( cd "$work" && "$ar32" x "$root/build/libc32/libc.a" shr.o )
+  "$ar32" r "$kit/sysroot/usr/lib/libc.a" "$work/shr.o"
+  rm -rf "$work"
+else
+  echo "mkkit: WARNING -- build/libc32/libc.a is missing; this kit's libc.a is 64-BIT ONLY" >&2
+  echo "mkkit:       (a -maix32 guest build will not resolve its own libc; build it with" >&2
+  echo "mkkit:        libc/build.sh --target=powerpc-ibm-aix, then re-run tools/mkkit.sh)" >&2
+fi
 
 # 32-bit crt: clang's 32-bit AIX driver asks for crt0.o/crti.o (the 64-bit
 # driver asks for crt0_64.o/crti_64.o, which mksysroot.sh builds). The

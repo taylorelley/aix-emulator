@@ -198,6 +198,43 @@ static void write_x32(void)
 	fclose(f);
 }
 
+/* An XCOFF32 that ends right after its symbol table (no string table:
+ * the format allows omitting an unused one). One inline-name symbol
+ * (alpha); with strref, a second symbol names string-table offset 4,
+ * which the absent table cannot satisfy (a truncated file). */
+#define X32N "/tmp/m3wave4.x32n"
+static void write_x32_nostr(int strref)
+{
+	FILE *f = fopen(X32N, "w");
+	if (!f) return;
+	w2(f, 0x01df); w2(f, 0); w4(f, 0); w4(f, 20);
+	w4(f, strref ? 2 : 1); w2(f, 0); w2(f, 0);
+	fwrite("alpha\0\0\0", 1, 8, f); w4(f, 0x1111); w2(f, 1); w2(f, 0); w1(f, 2); w1(f, 0);
+	if (strref) {
+		w4(f, 0); w4(f, 4); w4(f, 0x2222); w2(f, 1); w2(f, 0); w1(f, 2); w1(f, 0);
+	}
+	fclose(f);
+}
+
+/* An XCOFF64 whose one symbol has a 300-character name (299 'a' then
+ * 'b'): lookups must compare the whole name, not a bounded prefix. */
+#define X64L "/tmp/m3wave4.x64l"
+static char longname[301];
+static void write_x64_long(void)
+{
+	FILE *f = fopen(X64L, "w");
+	if (!f) return;
+	memset(longname, 'a', 299);
+	longname[299] = 'b';
+	longname[300] = 0;
+	w2(f, 0x01f7); w2(f, 0); w4(f, 0); w8(f, 24); w2(f, 0); w2(f, 0);
+	w4(f, 1);
+	w8(f, 0x4000); w4(f, 4); w2(f, 1); w2(f, 0); w1(f, 2); w1(f, 0);
+	w4(f, 4 + 301);
+	fwrite(longname, 1, 301, f);
+	fclose(f);
+}
+
 int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
@@ -299,6 +336,31 @@ int main(void)
 	chk(nl[1].n_value == 0x2222 && nl[1].n_scnum == 2 && nl[1].n_sclass == 3,
 	    "nlist64: X32 string-table-name symbol");
 	chk(nl[2].n_value == 0x3333, "nlist64: X32 gamma");
+
+	/* ---- nlist64: XCOFF32 without a string table ---- */
+	write_x32_nostr(0);
+	memset(nl, 0, sizeof nl);
+	nl[0]._n._n_name = "alpha";
+	chk(nlist64(X32N, nl) == 0 && nl[0].n_value == 0x1111,
+	    "nlist64: X32 with no string table, inline names only");
+	write_x32_nostr(1);
+	memset(nl, 0, sizeof nl);
+	nl[0]._n._n_name = "alpha";
+	errno = 0;
+	chk(nlist64(X32N, nl) == -1 && errno == EIO,
+	    "nlist64: X32 naming an absent string table == -1/EIO");
+
+	/* ---- nlist64: full-name comparison ---- */
+	write_x64_long();
+	char prefix[256];
+	memset(prefix, 'a', 255);
+	prefix[255] = 0;
+	memset(nl, 0, sizeof nl);
+	nl[0]._n._n_name = longname;
+	nl[1]._n._n_name = prefix;
+	chk(nlist64(X64L, nl) == 0 && nl[0].n_value == 0x4000,
+	    "nlist64: a 300-character name matches in full");
+	chk(nl[1].n_value == 0, "nlist64: a name's prefix does not match");
 
 	/* ---- the singleton stubs ---- */
 	errno = 0; chk_enosys(kleenup(), "kleenup ENOSYS");

@@ -142,7 +142,11 @@ the built `shr_64.o`).
   +4 — value u32@+8, scnum i16@+12, type u16@+14, sclass@+16,
   numaux@+17); the string table follows the symtab (u32 size incl.
   itself, offsets relative to the size field); aux entries (numaux ×
-  18B) are skipped while walking.
+  18B) are skipped while walking. Names compare in full (a string-table
+  name must be NUL-terminated inside the table). A file that ends right
+  after its symbol table has no string table, which the format allows
+  when every name is inline; a symbol naming a string-table offset then
+  makes it a truncated file (-1, EIO) *(assumed)*.
 - **ntoa family (wave 4):** `inet_ntop6_zone`'s mapping measured from
   IBM's implementation: `inet_ntop(AF_INET6=24)` on the sockaddr_in6
   address at +8, plus `"%" + the decimal sin6_scope_id (u32 at +24)`

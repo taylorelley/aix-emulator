@@ -129,18 +129,20 @@ cat "$root/libc/private.exports" >> "$out/exports"
   -o "$out/shr_64.o" $(cat "$out/linkobjs") "$root/build/sysroot/usr/lib/libgcc.a" 2> "$out/link.log" \
   || { cat "$out/link.log"; exit 1; }
 rm -f "$out/libc.a"
-"$tc-ar" -X64 rc "$out/libc.a" "$out/shr_64.o"
+"$tc-ar" -X64 rc "$out/libc.a" "$out/shr_64.o" || exit 1
 
 # libiconv.a(shr4_64.o): iconv_open/iconv/iconv_close over libc's iconv.
-clang "${cflags[@]}" -c "$root/libc/iconv/shr4_64.c" -o "$out/iconv.o"
+clang "${cflags[@]}" -c "$root/libc/iconv/shr4_64.c" -o "$out/iconv.o" || exit 1
 printf '#! libc.a(shr_64.o)\n__aixlibc_iconv_open\n__aixlibc_iconv\n__aixlibc_iconv_close\n' > "$out/iconv.imp"
 printf 'iconv_open\niconv\niconv_close\n' > "$out/iconv.exp"
-"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/iconv.imp" -bE:"$out/iconv.exp" -o "$out/shr4_64.o" "$out/iconv.o"
+"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/iconv.imp" -bE:"$out/iconv.exp" -o "$out/shr4_64.o" "$out/iconv.o" || exit 1
 rm -f "$out/libiconv.a"
-"$tc-ar" -X64 rc "$out/libiconv.a" "$out/shr4_64.o"
+"$tc-ar" -X64 rc "$out/libiconv.a" "$out/shr4_64.o" || exit 1
 
 # libpthreads.a(shr_xpg5_64.o): the pthread API over libc's private symbols.
-clang "${cflags[@]}" -c "$root/libc/pthread/shr_xpg5_64.c" -o "$out/pthread.o"
+# set -e is off (above): every step guards itself, so a failed link stops the
+# build before the old archive is removed.
+clang "${cflags[@]}" -c "$root/libc/pthread/shr_xpg5_64.c" -o "$out/pthread.o" || exit 1
 # __n_pthreads/__multi_threaded are re-exported, not defined here: a program
 # linked -lpthreads has crt0's __n_pthreads reference bound to this module
 # (the link-time stub archive exports it), and the real AIX loader FAILS
@@ -155,8 +157,8 @@ clang "${cflags[@]}" -c "$root/libc/pthread/shr_xpg5_64.c" -o "$out/pthread.o"
 comm -12 <(sort "$root/libc/pthread/implemented.exports") \
          <(awk '!/^#/{print $1}' "$root/sysroot/libs/libpthreads.a/shr_xpg5_64.o.exports" | sort -u) > "$out/pthread.exp"
 printf '__pth_init\n__pthread\n__n_pthreads\n__multi_threaded\n' >> "$out/pthread.exp"
-"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/pthread.imp" -bE:"$out/pthread.exp" -o "$out/shr_xpg5_64.o" "$out/pthread.o"
+"$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/pthread.imp" -bE:"$out/pthread.exp" -o "$out/shr_xpg5_64.o" "$out/pthread.o" || exit 1
 rm -f "$out/libpthreads.a"
-"$tc-ar" -X64 rc "$out/libpthreads.a" "$out/shr_xpg5_64.o"
+"$tc-ar" -X64 rc "$out/libpthreads.a" "$out/shr_xpg5_64.o" || exit 1
 
 echo "libc.a(shr_64.o): $(wc -l < "$out/exports") exports, $(wc -l < "$out/missing") of AIX's not provided yet"

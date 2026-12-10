@@ -36,8 +36,9 @@
  *       -Wl,-bI:tests/aixemu/progs/ksocket.imp -o /tmp/ksocket-io
  * Run on the AIX VM:
  *   /tmp/ksocket-io
- * Run under aixemu (VM-only: every call here - the socket/connext/accept1
- * setup and all six _e* transfers - is unimplemented under aixemu -> ENOSYS):
+ * Run under aixemu (aixemu/sock.c implements every call used here; where
+ * AIX and aixemu legitimately differ, e.g. the connected-TCP sender
+ * address of _enrecvfrom, the checks accept both results):
  *   AIXEMU_LIB=build/libc timeout 60 aixemu/aixemu /tmp/ksocket-io
  * Expected on AIX: "OK ksocket-io (...)" and exit 0.
  *
@@ -243,13 +244,13 @@ int main(void)
 		   n, e, mh.msg_flags, ra, rb);
 	}
 
-	/* ---- msghdr kernel-layout checks (fix round 1, 2026-12-09) ----
+	/* ---- msghdr kernel-layout checks ----
 	 * The kernel/qemu msghdr (ppc64) is 56 bytes: msg_iovlen 8 bytes at
 	 * +24, msg_controllen 8 bytes at +40, msg_flags (int) at +48. The AIX
 	 * struct is 48 bytes: int msg_iovlen at +24, unsigned msg_controllen
 	 * at +40, int msg_flags at +44. aixemu converts between the two;
 	 * these checks pin the conversion down. A non-zero msg_controllen
-	 * round trip is out of scope (SCM_RIGHTS): with the pre-fix layout
+	 * round trip is out of scope (SCM_RIGHTS): with an unconverted layout
 	 * the kernel reads (controllen<<32)|flags as msg_controllen, and a
 	 * large value would exhaust qemu's stack (alloca) rather than fail
 	 * cleanly, so the flags copy-back below is the behavioural evidence. */
@@ -339,12 +340,17 @@ int main(void)
 		   n, e, mbuf, mh.msg_controllen);
 	}
 
-	/* C. _enrecvfrom fromlen cap (Finding 2): a fromlen smaller than the
-	 * peer address must not over-report *fromlen. */
+	/* C. _enrecvfrom with a fromlen (4) smaller than the peer address, on
+	 * the connected TCP pair. AIX leaves the address alone there: *fromlen
+	 * 0, nothing written (docs/abi/aixlibc.md, Sockets). aixemu fills it
+	 * from getpeername, following the AIX capacity rule recorded for UDP:
+	 * only the first 4 bytes written (sin_len 16, family, port), *fromlen
+	 * reports the full 16. Accept either; nothing past 4 bytes may change. */
 	{
 		char fbuf[8];
 		struct sockaddr_in tiny;
 		unsigned tlen = 4;
+		const unsigned char *tb = (const unsigned char *)&tiny;
 
 		memset(&tiny, 0, sizeof tiny);
 		memset(fbuf, 0, sizeof fbuf);
@@ -356,8 +362,13 @@ int main(void)
 		}
 		n = k_enrecvfrom(acc, fbuf, sizeof fbuf, 0, &tiny, &tlen);
 		e = errno;
-		ck(n == 4 && tlen == 4, "_enrecvfrom cap: r=%ld errno=%d len=%u (want 4)",
-		   n, e, tlen);
+		ck(n == 4 && !memcmp(fbuf, "cap!", 4) && tiny.sin_addr.s_addr == 0
+		     && ((tlen == 0 && tb[0] == 0 && tb[1] == 0)
+		         || (tlen == sizeof tiny && tb[0] == sizeof tiny
+		             && tiny.sin_family == AF_INET)),
+		   "_enrecvfrom cap: r=%ld errno=%d len=%u sa=[%u,%u] addr=0x%08x"
+		   " (want len 0 untouched, or 16 with 4 bytes filled)",
+		   n, e, tlen, tb[0], tb[1], tiny.sin_addr.s_addr);
 	}
 
 done:

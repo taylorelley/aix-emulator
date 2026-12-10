@@ -2,8 +2,9 @@
 # Measured from the AIX 7.2 TL4 SP2 reference headers (private/sysroot, the
 # VM's /usr/include) with:  python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
 #     --sysroot private/sysroot --expect sysroot/abi/phase2.facts
-# These values are AIX truth: the spec PASSES against private/sysroot and FAILS
-# against the current open headers (build/sysroot) until Tasks 2/3 fix them.
+# These values are AIX truth: the spec PASSES against private/sysroot and,
+# since Tasks 2/3 fixed the open headers, against build/sysroot too (381/381;
+# the spec is activated as sysroot/abi/phase2.spec and scanned by check.sh).
 # Only numbers leave the compiler; no header text is copied (docs/PROVENANCE.md).
 # Each struct block below notes the open-header delta (the fix target); the full
 # field-by-field table is in docs/abi/phase2.md.

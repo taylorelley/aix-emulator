@@ -106,6 +106,55 @@ const char *__tm_to_tzname('''),
      '\tif (n > 3) n = 3;\n\tfor (int i=0; i<n; i++)\n\t\ta[i] = 1.0/(1<<SI_LOAD_SHIFT) * si.loads[i];\n'
      '\treturn n;',
      '\tif (n <= 0) return n ? -1 : 0;\n\t(void)a;\n\treturn -1;'),
+    # AIX struct ifreq (sysroot/include-aix/net/if.h) has no interface-index
+    # field: AIX names interfaces (ifr_name), it has no ifr_ifindex/ifru_ivalue.
+    # The Linux-flavored index<->name ioctls (SIOCGIFNAME/SIOCGIFINDEX) are not
+    # expressible through the AIX ifreq, and AIX's own mapping is not
+    # reproducible from the headers, so these are unsupported here (return the
+    # failure value, as the sysconf/getloadavg stubs above). PROPOSAL, not
+    # measured AIX behavior - flagged for review (Task 3, controller-ratified
+    # patch-stage.py extension).
+    ('src/network/if_indextoname.c',
+     '\tstruct ifreq ifr;\n\tint fd, r;\n'
+     '\n'
+     '\tif ((fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0)) < 0) return 0;\n'
+     '\tifr.ifr_ifindex = index;\n'
+     '\tr = ioctl(fd, SIOCGIFNAME, &ifr);\n'
+     '\t__syscall(SYS_close, fd);\n'
+     '\tif (r < 0) {\n'
+     '\t\tif (errno == ENODEV) errno = ENXIO;\n'
+     '\t\treturn 0;\n'
+     '\t}\n'
+     '\treturn strncpy(name, ifr.ifr_name, IF_NAMESIZE);',
+     '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
+     '\t * an index->name lookup is not expressible through ifreq. Unsupported\n'
+     '\t * here (returns NULL); proposal, not measured AIX behavior. */\n'
+     '\t(void)index;\n'
+     '\t(void)name;\n'
+     '\treturn 0;'),
+    ('src/network/if_nametoindex.c',
+     '\tstruct ifreq ifr;\n\tint fd, r;\n'
+     '\n'
+     '\tif ((fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0)) < 0) return 0;\n'
+     '\tstrncpy(ifr.ifr_name, name, sizeof ifr.ifr_name);\n'
+     '\tr = ioctl(fd, SIOCGIFINDEX, &ifr);\n'
+     '\t__syscall(SYS_close, fd);\n'
+     '\treturn r < 0 ? 0 : ifr.ifr_ifindex;',
+     '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
+     '\t * a name->index lookup is not expressible through ifreq. Unsupported\n'
+     '\t * here (returns 0); proposal, not measured AIX behavior. */\n'
+     '\t(void)name;\n'
+     '\treturn 0;'),
+    # musl's ifaddrs.h (restored inside the libc build; getifaddrs.c is the only
+    # staged source that includes it) does `#define ifa_dstaddr ifa_ifu.ifu_dstaddr`
+    # for struct ifaddrs. That macro renames the `ifa_dstaddr` FIELD when the AIX
+    # net/if.h struct ifaddr is parsed in the same TU. getifaddrs is dead code on
+    # AIX (getifaddrs/freeifaddrs are not AIX exports); including net/if.h before
+    # ifaddrs.h parses struct ifaddr before the macro exists. Mechanical include
+    # reorder, no semantic change (Task 3, controller-approved 3rd consumer).
+    ('src/network/getifaddrs.c',
+     '#include <ifaddrs.h>\n#include <syscall.h>\n#include <net/if.h>\n',
+     '#include <net/if.h>\n#include <ifaddrs.h>\n#include <syscall.h>\n'),
 ]
 # posix_spawn: AIX field names; AIX's file-actions object is a single pointer.
 import glob

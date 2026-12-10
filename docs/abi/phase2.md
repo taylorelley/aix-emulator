@@ -4,8 +4,13 @@ The M7 assessment (`.superagent/sdd/2026-12-10-phase24-completion/assessment.md`
 §A3/§A4) verified that twelve structs the open sysroot headers ship at a
 **musl/Linux** layout DIFFer from the **AIX 7.2 TL4 SP2** layout. This document
 and `sysroot/abi/phase2.{spec,facts}` record the authoritative AIX layout of
-each — the measurement that gates the struct-fix tasks (Tasks 2/3). **This is a
-measurement pass: it records the targets; it does not fix the open headers.**
+each — the measurement that gated the struct-fix tasks (Tasks 2/3).
+
+> **Status (complete).** All twelve structs have been fixed to the measured AIX
+> layouts: the eight user-facing ones in Task 2 (`fc1e203`), the four
+> kernel-facing ones in Task 3. `phase2.spec` is **activated** (no longer
+> `.pending`) and `tools/check.sh` reads `abi phase2: 381/381 match`. The
+> field-by-field tables below are the measurement record of what was fixed.
 
 Sources: the AIX reference headers (`private/sysroot/usr/include/`, the VM's
 `/usr/include`, read-only) measured with `tools/abicheck.py`; the open-header
@@ -31,12 +36,11 @@ field that exists only in the open header is not probed (it is not AIX truth);
 against the open headers such probes report `MISSING`, which is itself a DIFF.
 
 > **Note on `tools/check.sh`.** `check.sh` runs every `sysroot/abi/*.spec`
-> against the open headers and expects a pass. `phase2.spec` is deliberately
-> RED against the open headers (that is the point), so `check.sh` reports
-> `FAIL abi phase2: 74/381 match` until Tasks 2/3 fix the headers — at which
-> point it reads `381/381` and `phase2` becomes a permanent regression check.
-> Every other `check.sh` check stays green throughout. (Placement confirmed
-> with the controller: keep the spec in `sysroot/abi/`, accept the intended RED.)
+> against the open headers and expects a pass. `phase2.spec` was held as
+> `phase2.spec.pending` (not scanned by the `*.spec` glob) while the headers
+> were unfixed, and is now **activated** (`git mv` back to `phase2.spec`):
+> `check.sh` reads `abi phase2: 381/381 match` and `phase2` is a permanent
+> regression check.
 
 ## Summary
 
@@ -392,16 +396,31 @@ When the 32-bit header work lands, re-measure with the M5 tooling
   header has an 8-byte `fsid_t`. Add the typedef.
 - **`seminfo`**: the open header has three extra leading ints (`semmap`,
   `semmns`, `semmnu`) that AIX does not — AIX is 7 ints, not 10.
-- **Kernel-facing structs** (`ifaddr`, `rtentry`, `arpreq`, `ifreq`) use
-  AIX-internal types (`struct netdev`/`struct ifnet`, `struct radix_node`,
-  `union if_dependent`, …) that the open tree has no definition for; a faithful
-  copy needs opaque placeholders of the right size (assessment §A4). They only
-  pay off if a consumer uses the ioctl/route structs — none of the current
-  tests do, so they may be deferred.
+- **Kernel-facing structs** (`ifaddr`, `rtentry`, `arpreq`, `ifreq`) — **fixed
+  in Task 3, not deferred.** The AIX-internal types turned out to be
+  reproducible from the *public* reference headers rather than needing opaque
+  placeholders: the interface back-pointers (`struct ifnet`, `struct rtentry`,
+  `struct gidstruct`, `struct policystruct`, `struct radix_mask`) are pointers
+  to forward-declared incomplete types, and the embedded-by-value types
+  (`struct radix_node` 48 B, `struct rt_metrics_new` 40 B, `struct pmtu_isr`
+  32 B, `struct ip6_rtexpire_isr` 16 B, `union if_dependent` 34 B) are
+  self-contained (pointers + scalars) — reproduced faithfully in
+  `structs/rtentry.h` / `structs/arpreq.h`. `ifaddr`/`ifreq` needed a `net/if.h`
+  overlay (macro surgery: musl's `#define ifr_name`/`ifa_broadaddr`/`ifa_dstaddr`
+  reference removed members). AIX compiler types the tree lacks (`__ulong32_t`,
+  `tid_t`, `cid_t`) and the `_BSD_SOURCE`-gated BSD types (`u_short`, `u_long`,
+  `u_char`, `caddr_t`) are spelled with same-width portable equivalents
+  (`unsigned int`/`unsigned long`/`unsigned short`/`char *`) — the libc build's
+  `-D_XOPEN_SOURCE=700` does not define the BSD names. Three musl consumers were
+  adapted in `libc/patch-stage.py` (controller-ratified): `if_indextoname.c` /
+  `if_nametoindex.c` stubbed (AIX's `ifreq` has no `ifr_ifindex`; the Linux
+  index↔name ioctls are not expressible — returns the failure value, proposal
+  not measured behavior), and `getifaddrs.c` include-reordered (musl's
+  `ifaddrs.h` `#define ifa_dstaddr` would otherwise rename the new `ifa_dstaddr`
+  field; getifaddrs is dead code on AIX — not an export).
 - **`ip_timestamp`** uses bitfields inside `ipt_clpof`; the spec probes the two
   unions (`ipt_clpof`, `ipt_timestamp`) and `sizeof`/`alignof`, not the
   bitfield members.
-- **Verification:** after each fix, `python3 -I tools/abicheck.py
+- **Verification (achieved):** `python3 -I tools/abicheck.py
   sysroot/abi/phase2.spec --sysroot build/sysroot --expect sysroot/abi/phase2.facts`
-  must reach `381/381 match`, and `tools/check.sh` must return to `rc=0` (with
-  `phase2` flipping from `FAIL` to `ok`).
+  → `381/381 match`, and `tools/check.sh` → `rc=0` (`abi phase2: 381/381`).

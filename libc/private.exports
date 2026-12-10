@@ -43,3 +43,8 @@ __aixlibc_pthread_attr_getdetachstate
 __aixlibc_pthread_setcancelstate
 __aixlibc_pthread_testcancel
 __aixlibc_pthread_sigmask
+__aix_loader_open
+__aix_loader_sym
+__aix_loader_info
+__aix_loader_close
+__aix_loader_data_base

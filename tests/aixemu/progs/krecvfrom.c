@@ -26,10 +26,14 @@
  *    resolve locally from libc.a); they are the oracle.
  *  - AIX sockaddr_in is 16 bytes; AF_INET 2; SOCK_STREAM 1; SOCK_DGRAM 2.
  *
- * Never hangs: every receive is preceded by the matching send on loopback.
- * No kernel threads; all output from main. Unbuffered output, so a hang
- * (which delivery on loopback makes impossible) would be pinpointed by the
- * last FACT line.
+ * Never hangs: every receive is preceded by the matching send on loopback,
+ * and an alarm() watchdog ends the probe if a send failed and its receive
+ * blocks. A variant that consumes nothing (P5 fails EAGAIN) would leave its
+ * payload queued for the next one, so the P5/PS variants are followed by a
+ * drain that prints and discards anything left (NOTE lines): every FACT
+ * line then sees only its own payload. No kernel threads; all output from
+ * main. Unbuffered output, so a hang would be pinpointed by the last FACT
+ * line.
  *
  * Build (ksocket.imp supplies the /unix imports; IBM libc.a links in by
  * default and supplies the public recvfrom oracle):
@@ -42,9 +46,11 @@
  */
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 /* Hand-declared kernel calls (asm labels); names live in ksocket.imp.
  * Distinct C names so they never clash with libc declarations. The three
@@ -118,9 +124,25 @@ static void raw6(int fd, unsigned inlen, const char *tag)
 	fact(tag, r, e, len, from, buf, r > 0 ? r : 0);
 }
 
+/* Discard whatever a variant left queued on fd (it consumed nothing), so
+ * the next variant receives its own payload. Uses the verified P6 layout
+ * with from=NULL/fromlen=NULL. */
+static void drain(int fd, const char *tag)
+{
+	struct pollfd p = { fd, POLLIN, 0 };
+	char buf[64];
+	while (poll(&p, 1, 0) > 0 && (p.revents & POLLIN)) {
+		long n = k_nrf6(fd, buf, sizeof buf, 0, 0, 0);
+		if (n <= 0)
+			break;
+		printf("NOTE %s: drained %ld leftover bytes [%.*s]\n", tag, n, (int)n, buf);
+	}
+}
+
 int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
+	alarm(60);   /* watchdog: a receive whose send failed would block */
 	struct sockaddr_in srv_addr, u1_addr, u2_addr, from;
 	unsigned len;
 	int r, e, srv = -1, cli = -1, acc = -1, u1 = -1, u2 = -1;
@@ -286,6 +308,7 @@ tcp_tests:
 			e = errno;
 			fact("T2 raw-P5(fd,buf,len,from,fromlen)(TCP)", rr, e, fl, &f, buf, rr > 0 ? rr : 0);
 		}
+		drain(acc, "after T2");
 
 		/* PS layout: (fd, buf, len, flags, fromlen, from). */
 		r = (int)k_esend(cli, "TRPS", 4, 0);
@@ -303,6 +326,7 @@ tcp_tests:
 			e = errno;
 			fact("T3 raw-PS(fd,buf,len,flags,fromlen,from)(TCP)", rr, e, fl, &f, buf, rr > 0 ? rr : 0);
 		}
+		drain(acc, "after T3");
 
 		/* P6 with in-len 0. */
 		r = (int)k_esend(cli, "TRP0", 4, 0);
@@ -374,6 +398,7 @@ tcp_tests:
 			e = errno;
 			fact("U2 raw-P5(fd,buf,len,from,fromlen)(UDP)", rr, e, fl, &f, buf, rr > 0 ? rr : 0);
 		}
+		drain(u2, "after U2");
 
 		/* PS on UDP. */
 		r = (int)k_esendto(u1, "URPS", 4, 0, &u2_addr, sizeof u2_addr);
@@ -391,6 +416,7 @@ tcp_tests:
 			e = errno;
 			fact("U3 raw-PS(fd,buf,len,flags,fromlen,from)(UDP)", rr, e, fl, &f, buf, rr > 0 ? rr : 0);
 		}
+		drain(u2, "after U3");
 
 		/* P6 on UDP with from=NULL, fromlen=NULL. */
 		r = (int)k_esendto(u1, "URPN", 4, 0, &u2_addr, sizeof u2_addr);

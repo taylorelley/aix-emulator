@@ -110,12 +110,14 @@ int main(void)
 	e = errno;
 	ck(r == 0, "setsockopt(SO_REUSEADDR,1): r=%d errno=%d", r, e);
 
-	/* getsockopt reads SO_REUSEADDR back (BSD returns the set value). */
+	/* getsockopt reads SO_REUSEADDR back. AIX encodes an enabled boolean
+	 * option as its option number, not 1 (docs/abi/aixlibc.md, ksockopts). */
 	val = -1;
 	len = sizeof val;
 	r = k_getsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &val, &len);
 	e = errno;
-	ck(r == 0 && val == 1, "getsockopt(SO_REUSEADDR): r=%d errno=%d len=%u val=%d", r, e, len, val);
+	ck(r == 0 && val == SO_REUSEADDR, "getsockopt(SO_REUSEADDR): r=%d errno=%d len=%u val=%d (want %d)",
+	   r, e, len, val, SO_REUSEADDR);
 
 	/* SO_TYPE reports the socket type; SO_ERROR reports no pending error. */
 	val = -1;
@@ -139,7 +141,8 @@ int main(void)
 	len = sizeof val;
 	r = k_getsockopt(srv, SOL_SOCKET, SO_KEEPALIVE, &val, &len);
 	e = errno;
-	ck(r == 0 && val == 1, "getsockopt(SO_KEEPALIVE): r=%d errno=%d len=%u val=%d", r, e, len, val);
+	ck(r == 0 && val == SO_KEEPALIVE, "getsockopt(SO_KEEPALIVE): r=%d errno=%d len=%u val=%d (want %d)",
+	   r, e, len, val, SO_KEEPALIVE);
 
 	/* bind + ngetsockname: the bound address reads back in full. */
 	{

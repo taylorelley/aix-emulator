@@ -355,25 +355,9 @@ char *getwd(char *b)
 int semop(int id, struct sembuf *ops, size_t n) { return __k___semop(id, ops, n); }
 long thread_self(void) { return __k__thread_self(); }
 
-/* ---- run-time loading: not yet connected to the system loader ---- */
-static const char *dl_err;
-void *dlopen(const char *path, int mode)
-{
-	dl_err = "dlopen: run-time loading is not supported by aixlibc yet";
-	return 0;
-}
-void *dlsym(void *h, const char *name)
-{
-	dl_err = "dlsym: run-time loading is not supported by aixlibc yet";
-	return 0;
-}
-int dlclose(void *h) { return 0; }
-char *dlerror(void)
-{
-	const char *e = dl_err;
-	dl_err = 0;
-	return (char *)e;
-}
+/* Run-time loading (dlopen/dlsym/dlclose/dlerror, the load family): the
+ * mini-loader implementation is in loader.c (docs/abi/aixlibc.md § Loader
+ * interface). */
 
 int mount(const char *dev, const char *dir, int flags)
 {

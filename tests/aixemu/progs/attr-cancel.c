@@ -76,7 +76,8 @@ int main(void)
 	ok &= pthread_attr_destroy(&attr) == 0 && attr == 0;
 	/* cancel state: inert in v1 (no cancellation exists) */
 	int old = -1;
-	ok &= pthread_setcancelstate(1, &old) == 0 && old == 0;
+	/* AIX PTHREAD_CANCEL_ENABLE is 1 (sysroot/abi/macros.facts) */
+	ok &= pthread_setcancelstate(1, &old) == 0 && old == 1;
 	ok &= pthread_setcancelstate(0, 0) == 0;
 	pthread_testcancel();
 	/* sigmask: set mask to {SIGUSR1}, then BLOCK the same set: the old mask

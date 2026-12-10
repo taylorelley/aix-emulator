@@ -205,6 +205,7 @@ int main(void) {
 	ok &= __aixlibc_pthread_create(&et, 0, errno_work, 0) == 0;
 	ok &= __aixlibc_pthread_join(et, &r) == 0;
 	int tls = (tls_errno == 9 && errno == 0);   /* 9 = AIX EBADF (macros.facts) */
+	ok &= tls;
 	int cond = cond_ok && bw_ok && bw_count == 2 && tw == ETIMEDOUT && tw2 == ETIMEDOUT;
 	printf("%s mutex (counter=%ld once=%d cond=%d tls=%d)\n",
 	       ok ? "OK" : "FAIL", counter, once_calls, cond, tls);

@@ -125,10 +125,14 @@ on TODO 2 (sockets).
       - Use a per-thread pipe with a waiter table keyed by address. Do not
         use `thread_tsleep`/`thread_twakeup`: their contract is not
         established (see the notes in `docs/abi/aixlibc.md`).
-      - Once that works, replace the no-op `__lock`/`__unlock`/`__synccall`
-        and `__clone` stubs in `libc/src/aix/thread.c` with musl's real
-        implementations. Set `libc.need_locks` when the first thread is
-        created.
+      - Once that works, replace the no-op `__lock`/`__unlock` and
+        `__clone` stubs in `libc/src/aix/thread.c` with real
+        implementations (done). Set `libc.need_locks` when the first thread
+        is created (done).
+      - [ ] `__synccall` is still a v1 stub: it runs the function on the
+        calling thread only, with no cross-thread synchronisation
+        (`libc/src/aix/thread.c`). Fine while nothing in the build needs
+        every thread to run it (setxid-style calls); revisit if one does.
 - [x] **AIX object layouts.** Programs use AIX's `<pthread.h>` static
       initializers, whose sizes and flag words are below. Map the AIX
       objects onto musl's internals with a lazy-initialised shadow, or use
@@ -192,23 +196,48 @@ on TODO 2 (sockets).
 
 ### 3. dlopen / load
 
-- [ ] Find out how IBM's libc reaches the system loader for
+- [x] Find out how IBM's libc reaches the system loader for
       `load`/`loadbind`/`unload`/`dlopen`. Treat it as a black box: probe the
       loader callback block at `*(&errno + 16)`, whose terminate entry at +80
       is already used by `exit`. Record the contract in
       `docs/abi/aixlibc.md`.
-      Progress 2026-12-09: the dlopen/load black box is mapped (probe
-      kloader-dl, 13/13 -- contracts recorded in `docs/abi/aixlibc.md` §
-      Loader interface: small-integer handles, constructors run on dlopen,
-      `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
-      conventions ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on
-      success). The callback block table has ≥15 mapped entries (+0..+112,
-      +80 = terminate-modules confirmed, all sharing one TOC), but walking
-      past the valid region segfaults (containment pending) and the
-      individual entries are not yet identified. Left unchecked until entry
-      identification is done (M2).
-- [ ] Replace the `dlopen` stubs in `compat.c`. Implement the matching
+      Answer (2026-12-09, three VM probe rounds): the black box is mapped
+      (kloader-dl 13/13 — contracts in `docs/abi/aixlibc.md` § Loader
+      interface: small-integer handles, constructors run on dlopen
+      (that one shown by the -O0 kmod2/kmod3 probes; kloader-dl's score
+      covers only the assertions it makes), `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
+      ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on success).
+      The callback block table holds 15 contiguous valid descriptors
+      (+0..+112, +80 = terminate-modules, one TOC; kloader-block
+      containment walk 6/6), **but the entries are NOT black-box
+      callable** (kblock-call: read-only loader region, r2-writing
+      prologues; no entry identified with contract-level confidence) and
+      `/unix` `kload` maps-but-registers-nothing and **poisons the
+      process** for public loader calls (kload probe). Ruling: both
+      routes rejected — aixlibc implements the loader API itself
+      (mini-loader).
+- [x] Replace the `dlopen` stubs in `compat.c`. Implement the matching
       callback in aixemu (`aixemu/xcoff.c` already loads modules).
+      Done (M2, 2026-12-09): the dlopen/load family is implemented over
+      the mini-loader (`libc/src/aix/loader.c` — module parse/map,
+      loader-section relocations, symbol table, TOC, `__rtinit`
+      init/fini, module identity + refcount with fini on last close,
+      running-libc self-export import binding; stubs removed). **No
+      aixemu callback changes were needed** — the guest mini-loader binds
+      a loaded module's imports itself, so the aixemu loader stayed
+      untouched. Verified: kloader-dl 13/13 + kmodref 11/11 under aixemu
+      and on the VM with our libs (summary: docs/abi/aixlibc.md § Contract
+      status after VM verification); shlib runtime test
+      in `tests/libc/run.sh` (14 PASS). Quirk noted: a fresh-worktree
+      build of one intermediate commit hit a layout-sensitive BFD
+      assertion (xcofflink.c:2973) — same commit builds in the main
+      worktree; no workaround was needed in the end (flagged for
+      PR-prep re-verification).
+      Remaining gaps (annotated, not defects): `/unix` imports of loaded
+      modules stay unresolved in v1 (libc chains work via the running
+      bound libc; a module calling a kernel function directly would
+      fault); loadquery lists mini-loader modules only (system modules +
+      main program not reproducible from guest code — ruled scope).
 
 ### 4. Missing exports — done (M3, 2026-12-09, branch `missing-exports`)
 
@@ -256,9 +285,12 @@ on TODO 2 (sockets).
 
 ### 5. aixemu gaps
 
-- [ ] C++ static constructors: the runtime `ctors` test fails under aixemu
-      with any libc. The likely cause is module init/term ordering in the
-      exec initialisation routine.
+- [x] C++ static constructors: fixed 2026-12-09 (branch `aixemu-ctors`). The
+      r19 exec-init routine now runs the program's `__rtinit` init entry before
+      main, and the loader's +80 terminate callback runs the fini entry at
+      exit (*(assumed)* pending VM verification); facts in docs/abi/aixemu.md.
+      The `ctors` runtime test passes under aixemu with both IBM's libc and
+      aixlibc and is a regression gate in tests/libc/run.sh (14 PASS).
 - [ ] Optional: increase the coverage of the IBM command set under aixemu
       (run more binaries from `private/` and fix what breaks).
 

@@ -1,8 +1,10 @@
 /* aixlibc: pthreads over AIX kernel threads (docs/abi/aixlibc.md § Kernel
  * threads). Public pthread_t = kernel thread id. */
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "pthread_impl.h"
 #include "lock.h"
@@ -21,6 +23,8 @@ K(void, thread_terminate, (void));
 
 hidden void __aix_thread_exit_path(struct aix_td *td);
 static void td_reclaim_detached(struct aix_td *td);
+static void td_put_locked(struct aix_td *td);
+static struct aix_td *td_table;   /* every live descriptor; __thread_list_lock */
 
 /* The attr object (docs/abi/aixlibc.md § libpthreads.a(shr_xpg5_64.o)): ours,
  * behind the public pthread_attr_t handle (void *). The public attr entry
@@ -91,6 +95,7 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 	long ktid = __k_thread_create(0, 0);
 	if (ktid < 0) { __aix_td_free(td); return EAGAIN; }
 	td->ktid = ktid;
+	td->td.tid = (int)ktid;
 	char *stk = (char *)__k_mmap(0, stack, 3, 0x12, -1, 0);
 	/* PROT_READ|PROT_WRITE = 3; AIX flags MAP_PRIVATE(2)|MAP_ANONYMOUS(0x10)
 	 * = 0x12 — the row in docs/abi/aixlibc.md confirms it. */
@@ -115,6 +120,12 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 	gpr[13] = (unsigned long)td;
 	*(unsigned long *)(ts + 264) = (unsigned long)tdesc[0];  /* iar */
 	*(int ***)(ts + 576) = &td->errno_loc;   /* kernel stores errno at **this */
+	/* Register before the thread can run: on aixemu setstate starts it at
+	 * once, and a detached worker that finishes before the creator gets
+	 * here puts its td on the freelist -- registering after that would
+	 * leave the same td both free and live. A failed start unregisters it
+	 * again through __aix_td_free (the put unlinks it). */
+	__aix_td_register(td);
 	int r = __k_thread_setstate(ktid, (void *)ts, 0);
 	if (r) {
 		/* Do not munmap here. The td goes through __aix_td_free -> put onto
@@ -127,15 +138,20 @@ int __aixlibc_pthread_create(unsigned int *tid, const void *attr,
 		__aix_td_free(td);
 		return EINVAL;
 	}
-	__aix_td_register(td);
 	if (tid) *tid = (unsigned int)ktid;
 	return 0;
 }
 
 int __aixlibc_pthread_join(unsigned int t, void **rval)
 {
-	struct aix_td *td = __aix_td_find(t);
-	if (!td || a_cas(&td->join_state, 0, 1)) return EINVAL;
+	/* Claim under the table lock: a td still in the table has not been
+	 * put, so it cannot be recycled between the lookup and the claim. */
+	struct aix_td *td;
+	__lock(&__thread_list_lock);
+	for (td = td_table; td && td->ktid != t; td = td->next) ;
+	if (td && a_cas(&td->join_state, 0, 1)) td = 0;
+	__unlock(&__thread_list_lock);
+	if (!td) return EINVAL;
 	/* Task 3: futex-wait on td->state instead of spinning. The exiting thread
 	 * sets state=1 (with a barrier) and wakes it. */
 	while (!td->state)
@@ -150,13 +166,23 @@ int __aixlibc_pthread_join(unsigned int t, void **rval)
 
 int __aixlibc_pthread_detach(unsigned int t)
 {
-	struct aix_td *td = __aix_td_find(t);
-	if (!td || a_cas(&td->join_state, 0, 2)) return EINVAL;
 	/* If the thread has already finished its exit path saw join_state!=2 and
 	 * did not reclaim, so reclaim it here; otherwise the exit path reclaims
-	 * itself (td_reclaim_detached makes the two mutually exclusive). */
-	if (td->state) td_reclaim_detached(td);
-	return 0;
+	 * itself (the 2->3 claim makes the two mutually exclusive). Lookup,
+	 * claim and reclaim all run under the table lock: the td cannot be put
+	 * and recycled for another thread between them, so a stale claim can
+	 * never land on a replacement's join_state. */
+	struct aix_td *td;
+	int r = EINVAL;
+	__lock(&__thread_list_lock);
+	for (td = td_table; td && td->ktid != t; td = td->next) ;
+	if (td && !a_cas(&td->join_state, 0, 2)) {
+		r = 0;
+		if (td->state && a_cas(&td->join_state, 2, 3) == 2)
+			td_put_locked(td);
+	}
+	__unlock(&__thread_list_lock);
+	return r;
 }
 
 void __aixlibc_pthread_exit(void *rval)
@@ -198,6 +224,7 @@ int __aixlibc_pthread_attr_setstacksize(void *attr, size_t size)
 	struct aix_pthread_attr **slot = attr;
 	if (!slot || !*slot) return EINVAL;
 	if (size < 16384) return EINVAL;   /* PTHREAD_STACK_MIN (macros.facts) */
+	if (size > (size_t)LONG_MAX) return EINVAL;   /* create could not honour it */
 	(*slot)->stacksize = (long)size;
 	return 0;
 }
@@ -239,7 +266,7 @@ int __aixlibc_pthread_attr_getdetachstate(const void *attr, int *state)
 int __aixlibc_pthread_setcancelstate(int state, int *oldstate)
 {
 	(void)state;
-	if (oldstate) *oldstate = 0;   /* PTHREAD_CANCEL_ENABLE: nothing cancels */
+	if (oldstate) *oldstate = 1;   /* AIX PTHREAD_CANCEL_ENABLE (macros.facts) */
 	return 0;
 }
 
@@ -253,8 +280,6 @@ int __aixlibc_pthread_sigmask(int how, const void *set, void *old)
 }
 
 /* ---- the td table: one chain of every live descriptor ---- */
-
-static struct aix_td *td_table;
 
 struct aix_td *__aix_current_td(void)
 {
@@ -354,8 +379,19 @@ struct aix_td *__aix_td_alloc(void)
 	} else {
 		td = calloc(1, sizeof *td);
 	}
-	if (td)
+	if (td) {
+		/* The embedded musl descriptor, as start() sets the main one: musl
+		 * code reached from a worker reads it through __pthread_self()
+		 * (CURRENT_LOCALE, e.g. nl_langinfo). A recycled td is cleared
+		 * first so nothing (a uselocale, h_errno) leaks to the next owner. */
+		memset(&td->td, 0, sizeof td->td);
+		td->td.self = &td->td;
+		td->td.prev = td->td.next = &td->td;
+		td->td.detach_state = DT_JOINABLE;
+		td->td.locale = &libc.global_locale;
+		td->td.robust_list.head = &td->td.robust_list.head;
 		td->td_magic = AIX_TD_MAGIC;
+	}
 	return td;
 }
 
@@ -370,6 +406,12 @@ void __aix_td_free(struct aix_td *td)
 void __aix_td_put(struct aix_td *td)
 {
 	__lock(&__thread_list_lock);
+	td_put_locked(td);
+	__unlock(&__thread_list_lock);
+}
+
+static void td_put_locked(struct aix_td *td)
+{
 	struct aix_td **pp = &td_table;
 	while (*pp && *pp != td)
 		pp = &(*pp)->next;
@@ -378,6 +420,11 @@ void __aix_td_put(struct aix_td *td)
 	/* The thread is finished: close its wake pipe (no fd leak) and restore
 	 * the -1 sentinel. The stack stays attached; __aix_td_alloc releases it
 	 * on reuse, by which point the old thread is long gone. */
+	/* A futex waker that already unlinked this thread's node may still be
+	 * about to write its byte (futex.c): wait for it, so the fds are not
+	 * closed -- and possibly reused by another open -- under that write. */
+	while (td->wake_pending)
+		a_spin();
 	if (td->wake_pipe[0] != -1) {
 		__k_close(td->wake_pipe[0]);
 		__k_close(td->wake_pipe[1]);
@@ -385,7 +432,6 @@ void __aix_td_put(struct aix_td *td)
 	}
 	td->next = td_freelist;
 	td_freelist = td;
-	__unlock(&__thread_list_lock);
 }
 
 /* Reclaim a detached td exactly once. join_state: 0 joinable, 1 joined,
@@ -433,7 +479,8 @@ int __aixlibc_pthread_mutex_init(void *m, const void *attr)
 {
 	long *w = m;
 	(void)attr;              /* Task 4 reads the mutex attributes */
-	if (w[1] == 2) return 0; /* PTHREAD_MUTEX_INITIALIZER: already ready */
+	/* Always clear the lock word: init may be handed storage whose flag
+	 * word happens to read 2. A static initializer's lock word is 0. */
 	w[2] = 0;                /* unlocked */
 	return 0;
 }
@@ -468,16 +515,20 @@ int __aixlibc_pthread_once(void *o, void (*fn)(void))
 	 * endiannesses (the seq-word lesson below, applied here too). */
 	volatile int *done = ON_DONE(o);
 	volatile int *claim = ON_CLAIM(o);
-	if (*done)
+	if (*done) {
+		a_barrier();               /* acquire: see fn's writes */
 		return 0;
+	}
 	if (!a_cas(claim, 0, 1)) {
 		fn();
+		a_barrier();               /* release: fn's writes before done */
 		*done = 1;
 		a_barrier();               /* publish done before the wake */
 		__aix_futex_wake((int *)done, 0x7fffffff);
 	} else {
 		while (!*done)
 			__aix_futex_wait((int *)done, 0, 0);
+		a_barrier();               /* acquire: see fn's writes */
 	}
 	return 0;
 }
@@ -534,8 +585,11 @@ int __aixlibc_pthread_cond_init(void *c, const void *attr)
 {
 	long *w = c;
 	(void)attr;              /* Task 4 reads the cond attributes */
-	if (w[4] == 2) return 0; /* PTHREAD_COND_INITIALIZER: already ready */
+	/* Reset the live words whatever the flag word holds: a stale flag
+	 * must not keep a stale seq. The static-init flag itself is kept. */
+	long flag = w[4];
 	for (int i = 0; i < 6; i++) w[i] = 0;   /* zero the words: seq = 0 */
+	if (flag == 2) w[4] = 2;
 	return 0;
 }
 
@@ -615,8 +669,10 @@ int __aixlibc_pthread_rwlock_init(void *r, const void *attr)
 {
 	long *w = r;
 	(void)attr;
-	if (w[0] == 2) return 0; /* PTHREAD_RWLOCK_INITIALIZER: already ready */
-	for (int i = 0; i < 10; i++) w[i] = 0;
+	/* Reset the live words whatever the flag word holds: a stale flag
+	 * must not keep stale lock state. The static-init flag itself is kept. */
+	for (int i = 1; i < 10; i++) w[i] = 0;
+	if (w[0] != 2) w[0] = 0;
 	return 0;
 }
 

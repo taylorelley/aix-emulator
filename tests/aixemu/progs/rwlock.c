@@ -46,7 +46,10 @@ static void *reader_hold(void *arg) {
 	(void)arg;
 	__aixlibc_pthread_rwlock_rdlock(&rw);
 	r_hold = 1;
-	for (int i = 0; i < 100000000 && !r_release; i++) window = i;
+	/* No iteration fallback: if rdlock wrongly serialised readers, main
+	 * would block in its rdlock and a timed-out release here would let it
+	 * pass. Hold until main says so; the run's timeout catches a hang. */
+	while (!r_release) window = 0;
 	__aixlibc_pthread_rwlock_unlock(&rw);
 	return 0;
 }
@@ -85,6 +88,8 @@ static void *bwork(void *arg) {
 		__aixlibc_pthread_barrier_wait(&br);
 		if (!(work[0] == r + 1 && work[1] == r + 1 && work[2] == r + 1))
 			barrier_ok = 0;   /* a thread got past before all arrived */
+		/* Everyone checks before anyone starts the next round's work. */
+		__aixlibc_pthread_barrier_wait(&br);
 	}
 	return 0;
 }

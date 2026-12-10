@@ -36,9 +36,13 @@
  *        build/aixkit/bin/aix-cc -O1 tests/aixemu/progs/kpth-fire.c \
  *            -DKPTH_INTERCEPT /tmp/init_64.o -lpthreads -o /tmp/kpth-fire-c
  *       (init_64.o: extract first -- host ar cannot read XCOFF, so use the
- *       kit's aix-ar wrapper:
- *        cd /tmp && build/aixkit/bin/aix-ar x \
- *            build/aixkit/sysroot/usr/lib/libpthreads.a init_64.o)
+ *       kit's aix-ar wrapper. Take it from IBM's archive, fetched into
+ *       private/vm-ref by vm/fetch-ref.sh: the kit sysroot's
+ *       libpthreads.a carries the open init_64.o built from
+ *       sysroot/libs/libpthreads.a/init_64.c, not IBM's. From the repo
+ *       root, keeping the paths absolute across the cd:
+ *        root=$PWD; (cd /tmp && "$root/build/aixkit/bin/aix-ar" x \
+ *            "$root/private/vm-ref/libpthreads.a" init_64.o))
  *
  * Never hangs: no threads are created (B1 only takes an address), no I/O
  * beyond one printf. The hook (if fired) runs before main; main only reads

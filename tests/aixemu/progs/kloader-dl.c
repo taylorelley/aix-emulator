@@ -51,7 +51,7 @@
  * so the guarded section prints a skip line; expect FAIL lines and the
  * "not exported by" warnings on stderr):
  *   cd build/runtime && AIXEMU_LIB=../libc timeout 60 \
- *       ../aixemu/aixemu /tmp/kloader-dl
+ *       ../../aixemu/aixemu /tmp/kloader-dl
  *
  * Never hangs: every call is synchronous, every loop bounded (scan: 19
  * bits; module dump: 64 entries). The two calls that could in principle
@@ -103,6 +103,9 @@ static void obs(const char *fmt, ...)
 static char qbuf[8192];
 static int dump_modules(const char *tag)
 {
+	/* cleared first: an empty answer writes only the next word, and
+	 * a stale name from an earlier dump must not count as a hit */
+	memset(qbuf, 0, sizeof qbuf);
 	int r = loadquery(L_GETINFO, qbuf, sizeof qbuf);
 	int e = errno;
 	if (r == -1) {

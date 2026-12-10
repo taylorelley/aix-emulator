@@ -49,7 +49,7 @@ run_pair() {
 	(
 		sleep 15
 		kill -9 "$pid" 2>/dev/null
-	) &
+	) >/dev/null 2>&1 &   # the orphaned sleep must not hold the ssh stdout
 	wdog=$!
 	wait "$pid"
 	rc=$?

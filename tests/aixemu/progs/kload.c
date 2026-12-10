@@ -325,7 +325,7 @@ int main(int argc, char **argv)
 	/* Captured NOW: later calls overwrite errno, and section F's read
 	 * through v needs to know whether this call succeeded. */
 	int v_ok = v != 0 && *ep == 4242;
-	ck(v != 0, "kload succeeded: %#lx", v);
+	ck(v != 0 && v != -1, "kload succeeded: %#lx", v);   /* -1: ENOSYS etc. */
 	obs("kload value = %#lx (public load's data base = %p)", v, entry);
 	if (have_public)
 		ck((unsigned long)entry != (unsigned long)v,

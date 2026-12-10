@@ -61,7 +61,7 @@ struct __aix_FILE {
 _Static_assert(sizeof(struct __aix_FILE) == 88, "AIX FILE size");
 
 #define SLOT_GET(a) ((FILE *)(a)->_unused1[3])   /* the musl stream behind an AIX FILE */
-#define SLOT_PUT(a, m) ((a)->_unused1[3] = (long)(m))
+#define SLOT_PUT(a, m) ((a)->_unused1[3] = (long)(m), 0)
 #define SLOT_DEL(a) ((a)->_unused1[3] = 0)
 struct __aix_FILE _iob[16] = {
 	{._file = 0, ._flag = A_IOREAD, ._unused1 = {0, 0, 0, (long)&__stdin_FILE}},
@@ -104,18 +104,20 @@ static FILE *iom_find(struct __aix_FILE *a)
 	return 0;
 }
 
-static void iom_put(struct __aix_FILE *a, FILE *m)
+/* -1 when the table is full: the caller must not hand out an unmapped FILE. */
+static int iom_put(struct __aix_FILE *a, FILE *m)
 {
 	for (int i = 0; i < iom_n; i++)
 		if (iom_a[i] == a) {
 			iom_m[i] = m;
-			return;
+			return 0;
 		}
-	if (iom_n < IOMAX) {
-		iom_a[iom_n] = a;
-		iom_m[iom_n] = m;
-		iom_n++;
-	}
+	if (iom_n >= IOMAX)
+		return -1;
+	iom_a[iom_n] = a;
+	iom_m[iom_n] = m;
+	iom_n++;
+	return 0;
 }
 
 static void iom_del(struct __aix_FILE *a)
@@ -184,7 +186,12 @@ static FILE *wrap(FILE *m, const char *mode)
 		errno = ENOMEM;
 		return 0;
 	}
-	SLOT_PUT(a, m);
+	if (SLOT_PUT(a, m)) {
+		free(a);
+		__m_fclose(m);
+		errno = EMFILE; /* FOPEN_MAX-style limit: IOMAX open AIX FILEs */
+		return 0;
+	}
 	a->_flag = mode && (mode[0] == 'r' ? !strchr(mode, '+') : 0) ? A_IOREAD
 		   : mode && strchr(mode, '+') ? A_IORW : A_IOWRT;
 	out((FILE *)a);

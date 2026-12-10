@@ -48,7 +48,9 @@
  *   (a second record slot in AIX's struct — no documented use, nothing
  *   observable here needs it); AF_dbuf likewise (no documented use).
  * - Error conventions: AFopen returns NULL on an unopenable file or a
- *   bad argument (errno from fopen / EINVAL), AFclose returns 0 on
+ *   bad argument (errno from fopen / EINVAL; maxrecsiz below 2 is bad,
+ *   since fgets with a 1-byte buffer reads nothing and the record loop
+ *   would never advance), AFclose returns 0 on
  *   success and EOF on failure (fclose error, or NULL handle -> EOF
  *   with errno EINVAL), AFrewind returns 0 except for a NULL handle
  *   (rewind clears the error indicator per C99, so stream state cannot
@@ -177,7 +179,7 @@ static ATTR_t af_parse(AFILE_t af)
 
 AFILE_t AFopen(char *filename, int maxrecsiz, int maxnumatr)
 {
-	if (!filename || maxrecsiz <= 0 || maxnumatr <= 0) {
+	if (!filename || maxrecsiz < 2 || maxnumatr <= 0) {
 		errno = EINVAL;
 		return 0;
 	}

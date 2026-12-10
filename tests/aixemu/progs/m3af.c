@@ -163,6 +163,9 @@ int main(void)
 	chk(AFopen(FIXTURE, 0, 8) == 0 && errno == EINVAL,
 	    "AFopen(maxrecsiz=0) == NULL/EINVAL");
 	errno = 0;
+	chk(AFopen(FIXTURE, 1, 8) == 0 && errno == EINVAL,
+	    "AFopen(maxrecsiz=1) == NULL/EINVAL (no room for a character)");
+	errno = 0;
 	chk(AFclose(0) == EOF && errno == EINVAL, "AFclose(NULL) == EOF/EINVAL");
 	errno = 0;
 	chk(AFrewind(0) == EOF && errno == EINVAL, "AFrewind(NULL) == EOF/EINVAL");

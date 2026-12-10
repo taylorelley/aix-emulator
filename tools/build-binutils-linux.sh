@@ -6,14 +6,21 @@
 #   tools/build-binutils-linux.sh [VERSION]
 set -euo pipefail
 ver=${1:-2.47}
-# sha256 of binutils-$ver.tar.xz, from the GNU release announcement
-# (lists.gnu.org/archive/html/info-gnu/2026-07/msg00006.html). Bump with ver.
-sha=154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
+# sha256 of each supported binutils-$ver.tar.xz, from the GNU release
+# announcement (2.47: lists.gnu.org/archive/html/info-gnu/2026-07/msg00006.html).
+# A version is only built once its hash is pinned here.
+declare -A shas=([2.47]=154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff)
+sha=${shas[$ver]:-}
+[[ -n $sha ]] || { echo "binutils $ver has no pinned sha256 (supported: ${!shas[*]}); add one first" >&2; exit 1; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 b="$root/build"
 tarball="$b/src/binutils-$ver.tar.xz"
 [[ -s "$tarball" ]] || { mkdir -p "$b/src"; curl -sSfL -o "$tarball" "https://ftp.gnu.org/gnu/binutils/binutils-$ver.tar.xz"; }
-echo "$sha  $tarball" | sha256sum -c --quiet
+if ! echo "$sha  $tarball" | sha256sum -c --quiet; then
+  rm -f "$tarball"   # so a rerun downloads afresh
+  echo "binutils-$ver.tar.xz does not match the pinned sha256; deleted it, rerun to download again" >&2
+  exit 1
+fi
 [[ -d "$b/src/binutils-$ver" ]] || tar xf "$tarball" -C "$b/src"
 mkdir -p "$b/binutils-linux" && cd "$b/binutils-linux"
 "../src/binutils-$ver/configure" --target=powerpc64-linux-gnu --prefix="$b/toolchain-linux" \

@@ -90,16 +90,19 @@ int main(void)
 	printf("OBS B2 callback table at %p; entries (index: descriptor -> entry):\n",
 	       (void *)table);
 	{
-		struct sigaction sa;
+		/* The containment is for the B2 walk only: the old handlers come
+		 * back afterwards, so a fault in B3..B5 is not mistaken for a
+		 * table-tail fault (and B4's restore is never skipped). */
+		struct sigaction sa, old_segv, old_ill, old_bus;
 		memset(&sa, 0, sizeof sa);
 		sa.sa_handler = on_fault;
-		int r = sigaction(SIGSEGV, &sa, 0);
+		int r = sigaction(SIGSEGV, &sa, &old_segv);
 		printf("OBS B2 containment: sigaction(SIGSEGV) r=%d errno=%d "
 		       "(0 = contained walk; nonzero = walk uncontained, may fault)\n", r, errno);
 		sa.sa_handler = on_fault;
-		sigaction(SIGILL, &sa, 0);
+		sigaction(SIGILL, &sa, &old_ill);
 		sa.sa_handler = on_fault;
-		sigaction(SIGBUS, &sa, 0);
+		sigaction(SIGBUS, &sa, &old_bus);
 		for (int i = 0; i < 32; i++) {
 			faulted = 0;
 			if (sigsetjmp(jump_env, 1) == 0) {
@@ -113,6 +116,10 @@ int main(void)
 				break;
 			}
 		}
+		if (r == 0)
+			sigaction(SIGSEGV, &old_segv, 0);
+		sigaction(SIGILL, &old_ill, 0);
+		sigaction(SIGBUS, &old_bus, 0);
 	}
 
 	/* B3: dlopen of a nonexistent path. */

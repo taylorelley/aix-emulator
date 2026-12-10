@@ -10,7 +10,8 @@
  *
  * It checks load() against the M2-observed contract (the oracle: real AIX
  * 7.2, kloader-dl): load() returns the module's DATA base on success, is
- * idempotent, and leaves errno untouched; a missing module fails with ENOENT.
+ * idempotent, and leaves errno untouched; a missing module fails (NULL,
+ * the VM-observed entry=0) with ENOENT.
  * dlopen() is observed, not required: under aixemu the module loads (cb+0) but
  * dlopen does not complete -- the post-load callbacks are unidentified (the
  * task report records the evidence and the loadquery-retry hypothesis).
@@ -18,14 +19,15 @@
  * Bounded and deterministic: every call returns; no signals, no loops of the
  * probe's own. Exit 0 when the load() contract holds.
  *
- * Fixture: the shlib runtime test's plugin, staged where the test expects it:
+ * Fixture: the shlib runtime test's plugin archive, given as argv[1]
+ * (default /tmp/aixkit-runtime/libplug.a, where vm/test.sh stages it):
  *   tests/runtime/build.sh            (builds build/runtime/libplug.a)
- *   cp build/runtime/lib{greet,plug}.a /tmp/aixkit-runtime/
  *
  * Build (host):
  *   build/aixkit/bin/aix-cc -O1 -Wall tests/aixemu/progs/klbc.c -o /tmp/klbc
  * Run (IBM-libc guest):
- *   AIXEMU_LIB=private/vm-ref:build/runtime aixemu/aixemu /tmp/klbc
+ *   AIXEMU_LIB=private/vm-ref:build/runtime aixemu/aixemu /tmp/klbc \
+ *       "$PWD/build/runtime/libplug.a"
  */
 #include <stdio.h>
 #include <errno.h>
@@ -46,7 +48,7 @@ static void check(int ok, const char *what)
 		fails++;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
 	printf("klbc: loader-block load/dlopen probe (pid %ld)\n", (long)getpid());
@@ -55,27 +57,31 @@ int main(void)
 	void **block = (void **)((char *)&errno + 16);
 	printf("OBS block=%p\n", (block && *block) ? *block : (void *)0);
 
-	const char *const mod = "/tmp/aixkit-runtime/libplug.a(shr_64.o)";
+	char mod[1024];
+	snprintf(mod, sizeof mod, "%s(shr_64.o)",
+		 argc > 1 ? argv[1] : "/tmp/aixkit-runtime/libplug.a");
 	const char *const missing = "/nonexistent-klbc.a(shr_64.o)";
 
 	/* L1: load() a real archive member -> loader cb+0 -> the data base. */
 	errno = 0;
-	void *db = load((char *)mod, L_LOADMEMBER, 0);
+	void *db = load(mod, L_LOADMEMBER, 0);
 	printf("OBS L1 load(%s, L_LOADMEMBER) = %p errno=%d\n", mod, db, errno);
 	check(db != 0, "L1 load() returned a data base");
 
 	/* L2: idempotent -- a second load of the same module returns the same
 	 * data base (the module is registered once; the reference is kept). */
 	errno = 0;
-	void *db2 = load((char *)mod, L_LOADMEMBER, 0);
+	void *db2 = load(mod, L_LOADMEMBER, 0);
 	printf("OBS L2 load(same) = %p (same as L1: %s)\n", db2, db2 == db ? "yes" : "no");
 	check(db2 == db, "L2 load() is idempotent");
 
 	/* L3: a missing module fails with ENOENT (the kloader-dl oracle). */
 	errno = 0;
 	void *bad = load((char *)missing, L_LOADMEMBER, 0);
-	printf("OBS L3 load(missing) = %p errno=%d\n", bad, errno);
-	check(errno == 2, "L3 load() of a missing module -> ENOENT(2)");
+	int bad_errno = errno;
+	printf("OBS L3 load(missing) = %p errno=%d\n", bad, bad_errno);
+	check(bad == 0, "L3 load() of a missing module returns NULL");
+	check(bad_errno == 2, "L3 load() of a missing module -> ENOENT(2)");
 
 	/* D1: dlopen() -- +16 (check) then +0 (load) then the post-load path.
 	 * Observed: the module loads, but dlopen does not complete under aixemu

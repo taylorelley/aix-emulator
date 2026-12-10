@@ -111,7 +111,10 @@ int main(void)
 		cks("S1 release", u.release, "2");
 		cks("S1 version", u.version, "7");
 		cks("S1 machine", u.machine, "000000000000");
-		cks("S1 nodename", u.nodename, want_nodename());
+		/* utsname.nodename is char[32]: a longer name is cut to 31 bytes */
+		char want_un[32];
+		snprintf(want_un, sizeof want_un, "%s", want_nodename());
+		cks("S1 nodename", u.nodename, want_un);
 		ckl("S1 gethostname r", r, 0);
 		cks("S1 gethostname", hn, want_nodename());
 	}

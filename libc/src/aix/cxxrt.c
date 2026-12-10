@@ -147,19 +147,20 @@ static const unsigned char *find_rtinit(void)
 	if (!end)
 		return 0;
 	for (uintptr_t p = XCOFF_DATA_BASE; p + 0x18 <= end; p += 8) {
-		if (be32(p + 0x10) != 0x10) /* the entry-size field: signature */
+		const unsigned char *t = (const unsigned char *)p;
+		if (be32(t + 0x10) != 0x10) /* the entry-size field: signature */
 			continue;
-		if (be32(p) || be32(p + 0x04) || be32(p + 0x14)) /* reserved, pad */
+		if (be32(t) || be32(t + 0x04) || be32(t + 0x14)) /* reserved, pad */
 			continue;
-		uint32_t ioff = be32(p + 0x08);
-		uint32_t foff = be32(p + 0x0C);
+		uint32_t ioff = be32(t + 0x08);
+		uint32_t foff = be32(t + 0x0C);
 		if (!ioff && !foff)
 			continue;
-		if (ioff && !entry_ok((const unsigned char *)p, end, ioff, 0x18))
+		if (ioff && !entry_ok(t, end, ioff, 0x18))
 			continue;
-		if (foff && !entry_ok((const unsigned char *)p, end, foff, 0x38))
+		if (foff && !entry_ok(t, end, foff, 0x38))
 			continue;
-		return (const unsigned char *)p;
+		return t;
 	}
 	return 0;
 }

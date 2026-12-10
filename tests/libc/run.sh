@@ -20,7 +20,7 @@ check "hello + exit status" $'hello from a Linux-linked AIX binary\n2' bash -c "
 
 "$root/tests/runtime/build.sh" >/dev/null 2>&1
 rt="$root/build/runtime"
-for t in libc jmp math int128; do
+for t in libc jmp math int128 threads; do
   got=$(cd "$rt" && AIXEMU_LIB="$lib:." "$E" "./$t" 2>&1 | tail -1)
   if [[ $got == OK* ]]; then echo "PASS runtime $t"; else echo "FAIL runtime $t: $got"; fail=1; fi
 done

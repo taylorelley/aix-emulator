@@ -1,11 +1,13 @@
-/* aixlibc: the thread-related hooks musl's single-threaded code paths need.
- * Threads come from AIX's libpthreads; inside libc the process is treated as
- * single-threaded for now. */
+/* aixlibc: the thread-related hooks musl's code paths need. Threads come
+ * from AIX kernel threads (docs/abi/aixlibc.md § Kernel threads); libc's own
+ * locks are real LL/SC spinlocks, taken from the first thread create on
+ * (libc.need_locks, set by __aix_lock_threads). */
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include "pthread_impl.h"
 #include "syscall.h"
+#include "aix_td.h"
 
 long (__syscall_cp)(syscall_arg_t n, syscall_arg_t a, syscall_arg_t b, syscall_arg_t c,
 		  syscall_arg_t d, syscall_arg_t e, syscall_arg_t f)
@@ -33,7 +35,13 @@ void __synccall(void (*func)(void *), void *ctx)
 
 int __clone(int (*func)(void *), void *stack, int flags, void *arg, ...)
 {
-	return -ENOSYS;
+	/* musl's __clone hook: start a kernel thread running func on the
+	 * caller-provided stack. v1 assumes the stack is a TD_STACK-sized region
+	 * based at `stack` (musl passes no size, and nothing in this build calls
+	 * __clone yet -- this completes the hook set). flags and the variadic
+	 * tail are unused on AIX. The cloned function must not return. */
+	(void)flags;
+	return (int)__aix_kernel_thread_run((void **)func, arg, stack, TD_STACK);
 }
 
 int __lsysinfo(void *info)
@@ -41,10 +49,24 @@ int __lsysinfo(void *info)
 	return -ENOSYS;
 }
 
-/* Locks: libc runs single-threaded inside (libc.need_locks stays 0). */
+/* Locks: LL/SC spinlocks (primitives in libc/arch/aix/atomic_arch.h; musl's
+ * a_cas is the lwarx/stwcx pair, which a bare stwcx is not — with no
+ * reservation held it always fails, measured under aixemu). Held only for
+ * short critical sections (td table, waiter table, mallocng internals).
+ * libc.need_locks is set when the first thread is created, so musl internals
+ * take these locks from then on. */
 volatile int __thread_list_lock;
-void __lock(volatile int *l) {}
-void __unlock(volatile int *l) {}
+void __lock(volatile int *l)
+{
+	while (a_cas(l, 0, 1))
+		for (int i = 0; i < 64; i++) a_barrier();
+}
+
+void __unlock(volatile int *l)
+{
+	a_pre_llsc();          /* sync: this thread's stores precede the release */
+	*l = 0;
+}
 void __inhibit_ptc(void) {}
 void __release_ptc(void) {}
 void pthread_testcancel(void) {}

@@ -1,0 +1,44 @@
+--- bfd/xcofflink.c	2026-07-26 11:00:00.000000000 +1300
++++ bfd/xcofflink.c	2026-12-09 19:19:42.111285193 +1300
+@@ -3368,6 +3368,41 @@
+       h->root.u.def.section = bfd_abs_section_ptr;
+       h->root.u.def.value = val;
+       h->smclas = XMC_XO;
++
++      /* aixkit: an absolute (XO) import also defines the function's code
++	 csect.  AIX binds calls to kernel millicode at this address, and
++	 xcoff_process_dynamic_symbols defines the csect the same way for
++	 XO exports ("an absolute symbol appears to actually define code").
++	 Without this, a relocation against the csect (e.g. libgcc's
++	 atomic.o calling .___memmove64, pulled in by a 16-byte atomic
++	 libcall) reaches xcoff_mark_symbol's linkage-code path, whose
++	 descriptor-is-undefined assertion fails because the descriptor
++	 was just defined above.  Only an existing, called, still-undefined
++	 csect entry is fixed up; an unreferenced one needs nothing.  */
++      if (h->root.root.string[0] != '.')
++	{
++	  struct xcoff_link_hash_entry *hcsect;
++	  char *csect_name = bfd_malloc (strlen (h->root.root.string) + 2);
++
++	  if (csect_name == NULL)
++	    return false;
++	  csect_name[0] = '.';
++	  strcpy (csect_name + 1, h->root.root.string);
++	  hcsect = xcoff_link_hash_lookup (xcoff_hash_table (info),
++					   csect_name, false, false, true);
++	  free (csect_name);
++	  if (hcsect != NULL
++	      && (hcsect->flags & XCOFF_CALLED) != 0
++	      && (hcsect->flags & (XCOFF_IMPORT | XCOFF_DEF_REGULAR)) == 0
++	      && (hcsect->root.type == bfd_link_hash_undefined
++		  || hcsect->root.type == bfd_link_hash_undefweak))
++	    {
++	      hcsect->root.type = bfd_link_hash_defined;
++	      hcsect->root.u.def.section = bfd_abs_section_ptr;
++	      hcsect->root.u.def.value = val;
++	      hcsect->smclas = XMC_XO;
++	    }
++	}
+     }
+ 
+   if (!xcoff_set_import_path (info, h, imppath, impfile, impmember))

@@ -17,11 +17,22 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include "kernel.h"
+#include "aix_td.h"
 
 #define R(x) ret((long)(x))
+/* The failing call's errno: the kernel stores it in the calling thread's
+ * cell (tstate errnop_addr; the main thread's is the /unix errno), so a
+ * worker's error is not in __k_errno. Before start() sets the main
+ * descriptor up, errno_loc is still 0: fall back to the /unix errno. */
+static int kerr(void)
+{
+	int *ep = __aix_current_td()->errno_loc;
+	return ep ? *ep : __k_errno;
+}
+
 static long ret(long r)
 {
-	return r == -1 ? -__k_errno : r;
+	return r == -1 ? -kerr() : r;
 }
 
 /* AIX ID selectors for getuidx/setuidx (aixemu.md) */
@@ -50,7 +61,7 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_lseek: {
 		long res;
 		r = __k_klseek(a, b, c, &res);
-		return r == -1 ? -__k_errno : res;
+		return r == -1 ? -kerr() : res;
 	}
 	case SYS_fcntl: return R(__k_kfcntl(a, b, c));
 	case SYS_ioctl: return R(__k_kioctl(a, b, (void *)c, 0));
@@ -72,7 +83,7 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_pipe2: {
 		int *fd = (int *)a;
 		if (__k_pipe(fd))
-			return -__k_errno;
+			return -kerr();
 		for (int i = 0; i < 2; i++) {
 			if (b & O_CLOEXEC)
 				__k_kfcntl(fd[i], F_SETFD, FD_CLOEXEC);
@@ -124,18 +135,18 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_setuid: return R(__k_setuidx(ID_EFFECTIVE | ID_REAL | ID_SAVED, a));
 	case SYS_setgid: return R(__k_setgidx(ID_EFFECTIVE | ID_REAL | ID_SAVED, a));
 	case SYS_setreuid:
-		if (a != -1 && __k_setuidx(ID_REAL, a)) return -__k_errno;
+		if (a != -1 && __k_setuidx(ID_REAL, a)) return -kerr();
 		return b == -1 ? 0 : R(__k_setuidx(ID_EFFECTIVE, b));
 	case SYS_setregid:
-		if (a != -1 && __k_setgidx(ID_REAL, a)) return -__k_errno;
+		if (a != -1 && __k_setgidx(ID_REAL, a)) return -kerr();
 		return b == -1 ? 0 : R(__k_setgidx(ID_EFFECTIVE, b));
 	case SYS_setresuid:
-		if (a != -1 && __k_setuidx(ID_REAL, a)) return -__k_errno;
-		if (b != -1 && __k_setuidx(ID_EFFECTIVE, b)) return -__k_errno;
+		if (a != -1 && __k_setuidx(ID_REAL, a)) return -kerr();
+		if (b != -1 && __k_setuidx(ID_EFFECTIVE, b)) return -kerr();
 		return c == -1 ? 0 : R(__k_setuidx(ID_SAVED, c));
 	case SYS_setresgid:
-		if (a != -1 && __k_setgidx(ID_REAL, a)) return -__k_errno;
-		if (b != -1 && __k_setgidx(ID_EFFECTIVE, b)) return -__k_errno;
+		if (a != -1 && __k_setgidx(ID_REAL, a)) return -kerr();
+		if (b != -1 && __k_setgidx(ID_EFFECTIVE, b)) return -kerr();
 		return c == -1 ? 0 : R(__k_setgidx(ID_SAVED, c));
 	case SYS_getgroups: return R(__k_getgroups(a, (void *)b));
 	case SYS_setgroups: return R(__k_setgroups(a, (void *)b));
@@ -161,7 +172,7 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		return brk_cur;
 	case SYS_mmap: {
 		void *p = __k_mmap((void *)a, b, c, d, e, f);
-		return p == (void *)-1 ? -__k_errno : (long)p;
+		return p == (void *)-1 ? -kerr() : (long)p;
 	}
 	case SYS_munmap: return R(__k_munmap((void *)a, b));
 	case SYS_mprotect: return R(__k_mprotect((void *)a, b, c));
@@ -169,10 +180,19 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_msync: return R(__k_msync((void *)a, b, c));
 	case SYS_mremap: return -ENOSYS;
 	case SYS_sched_yield: __k_yield(); return 0;
+	case SYS_futex: {
+		/* musl passes the op in the 2nd arg with the private/flags bits
+		 * set; mask them (FUTEX_WAIT 0, FUTEX_WAKE 1). a=addr, b=op,
+		 * c=val/cnt, d=timespec (wait only). */
+		unsigned op = b & 0x7f;
+		if (op == 0) return __aix_futex_wait((int *)a, c, (const struct timespec *)d);
+		if (op == 1) return __aix_futex_wake((int *)a, c);
+		return -ENOSYS;
+	}
 	case SYS_times: return R(__k_times((void *)a));
 	case SYS_prlimit64:
 		if (a) return -ENOSYS;
-		if (c && __k_setrlimit64(b, (void *)c)) return -__k_errno;
+		if (c && __k_setrlimit64(b, (void *)c)) return -kerr();
 		return d ? R(__k_getrlimit64(b, (void *)d)) : 0;
 	case SYS_getrlimit: return R(__k_getrlimit64(a, (void *)b));
 	case SYS_setrlimit: return R(__k_setrlimit64(a, (void *)b));
@@ -200,7 +220,7 @@ long __aix_syscall(long n, long a, long b, long c, long d, long e, long f)
 			nv[0] = (struct tstruc){v[0], (int)v[1] * 1000};
 			nv[1] = (struct tstruc){v[2], (int)v[3] * 1000};
 		}
-		if (__k_incinterval(0, v ? nv : 0, ov)) return -__k_errno;
+		if (__k_incinterval(0, v ? nv : 0, ov)) return -kerr();
 		if (o) {
 			o[0] = ov[0].s, o[1] = ov[0].ns / 1000;
 			o[2] = ov[1].s, o[3] = ov[1].ns / 1000;

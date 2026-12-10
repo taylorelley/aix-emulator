@@ -28,6 +28,11 @@
  *    outside the lock, so two concurrent opens of the SAME module may
  *    double-load (v1: the single-threaded loader contract covers the
  *    API layer; a reentrant init entry sees the registered module).
+ *    A module is linked into the table while it loads, so a cyclic
+ *    dependency binds to the in-progress module (no second copy), and
+ *    a reentrant open of it before it is ready fails EBUSY *(assumed)*.
+ *    Reference cycles are not formed: a cyclic import holds no
+ *    reference.
  *  - A dependency that fails to load leaves its imports unresolved
  *    (0); the open itself still succeeds (deferred-import behaviour,
  *    as in aixemu). Deferred imports resolve within the open's module
@@ -87,6 +92,8 @@ struct lmod {
 	char *canon;          /* canonical identity path (realpath'd) */
 	int refs;             /* reference count: handles + load refs + deps */
 	int broken;           /* relocation failed: never registered; fini skipped */
+	int loading;          /* linked in mod_list but not yet ready (deps,
+			       * relocations in progress) */
 	char *spec;           /* the spec this module was loaded for */
 	char *file;           /* the file name (ld_info filename) */
 	char *member;         /* archive member name, or NULL */
@@ -99,6 +106,7 @@ struct lmod {
 	unsigned long text_vaddr, text_size, text_off;
 	unsigned long data_vaddr, data_size, data_off, bss_end;
 	unsigned long tdelta, ddelta;
+	unsigned long entry_vaddr; /* o_entry descriptor vaddr; 0 = none */
 	unsigned char *text, *data;        /* mapped sections */
 	unsigned char *text_base, *data_base; /* mapping bases */
 	unsigned long text_len, data_len;
@@ -168,8 +176,19 @@ static void canon_of(const char *file, char *buf, size_t n)
 		snprintf(buf, n, "%s", file);
 }
 
-/* Register a successfully created module (refs must already count the
- * opener's reference). */
+static void mod_unlink_locked(struct lmod *m)
+{
+	struct lmod **q = &mod_list;
+	while (*q && *q != m)
+		q = &(*q)->next;
+	if (*q == m)
+		*q = m->next;
+}
+
+/* Link a module into the table (refs must already count the opener's
+ * reference). create_mod links it while still loading (m->loading), so
+ * a cyclic dependency or a reentrant open finds the in-progress
+ * identity instead of loading a second copy. */
 static void mod_register(struct lmod *m)
 {
 	__lock(&__loader_lock);
@@ -187,11 +206,7 @@ static struct lmod *mod_put(struct lmod *m)
 		__unlock(&__loader_lock);
 		return 0;
 	}
-	struct lmod **q = &mod_list;
-	while (*q && *q != m)
-		q = &(*q)->next;
-	if (*q == m)
-		*q = m->next;
+	mod_unlink_locked(m);
 	__unlock(&__loader_lock);
 	return m;
 }
@@ -262,11 +277,13 @@ static unsigned long decnum(const unsigned char *p, int n)
 	return v;
 }
 
+/* Allocation failure is an open failure (ENOMEM), not a process abort:
+ * the callers unwind the partial module. */
 static void *xmalloc(size_t n)
 {
 	void *p = malloc(n);
 	if (!p)
-		abort();
+		errno = ENOMEM;
 	return p;
 }
 
@@ -274,7 +291,8 @@ static char *xstrdup(const char *s)
 {
 	size_t n = strlen(s) + 1;
 	char *d = xmalloc(n);
-	memcpy(d, s, n);
+	if (d)
+		memcpy(d, s, n);
 	return d;
 }
 
@@ -331,13 +349,20 @@ static unsigned char *archive_member(unsigned char *ar, unsigned long arsize,
 		return 0;
 	}
 	unsigned long off = decnum(ar + 68, 20), last = decnum(ar + 88, 20);
-	while (off && off + 112 < arsize) {
+	/* every member header takes at least 112 bytes, so a chain longer
+	 * than arsize/112 links back on itself: malformed, not "absent" */
+	for (unsigned long hops = 0; off && off + 112 < arsize; hops++) {
+		if (hops > arsize / 112) {
+			errno = EINVAL;
+			return 0;
+		}
 		unsigned char *h = ar + off;
 		unsigned long msize = decnum(h, 20), next = decnum(h + 20, 20);
 		unsigned long namlen = decnum(h + 108, 4);
-		if (namlen == strlen(member) && !memcmp(h + 112, member, namlen)) {
+		if (namlen == strlen(member) && namlen <= arsize - off - 112 &&
+		    !memcmp(h + 112, member, namlen)) {
 			unsigned long data = off + 112 + namlen + (namlen & 1) + 2;
-			if (data + msize > arsize) {
+			if (data > arsize || msize > arsize - data) {
 				errno = EINVAL;
 				return 0;
 			}
@@ -376,7 +401,14 @@ static int parse(struct lmod *m)
 		return -1;
 	}
 	m->scnhdr = f + 24 + opthdr;
+	/* o_snentry (+32) / o_entry (+80) of the 64-bit auxiliary header:
+	 * the entry descriptor's vaddr when the module has one (our kit's
+	 * -shared modules have none: o_snentry 0, o_entry -1) */
+	if (opthdr >= 88 && be16(f + 24 + 32) && be64(f + 24 + 80) != ~0UL)
+		m->entry_vaddr = be64(f + 24 + 80);
 	unsigned char *ldr = 0;
+	unsigned long ldroff = 0, ldrsize = 0;
+	int have_ldr = 0;
 	for (int i = 0; i < m->nscns; i++) {
 		unsigned char *s = m->scnhdr + 72 * i;
 		unsigned int flags = be32(s + 64) & 0xffff;
@@ -389,51 +421,62 @@ static int parse(struct lmod *m)
 		else if (flags == STYP_BSS)
 			m->bss_end = vaddr + size;
 		else if (flags == STYP_LOADER)
-			ldr = f + off;
+			have_ldr = 1, ldroff = off, ldrsize = size;
 	}
 	if (!m->bss_end)
 		m->bss_end = m->data_vaddr + m->data_size;
-	if (!m->text_size || !m->data_vaddr || !ldr || m->bss_end < m->data_vaddr) {
+	/* the data mapping is sized from bss_end, and data_size bytes are
+	 * copied into it: the extent must cover the initialized data */
+	if (!m->text_size || !m->data_vaddr || !have_ldr || m->bss_end < m->data_vaddr ||
+	    m->bss_end - m->data_vaddr < m->data_size) {
 		errno = EINVAL;   /* structurally broken module */
 		return -1;
 	}
-	if (m->text_off + m->text_size > m->img_size ||
-	    m->data_off + m->data_size > m->img_size ||
-	    (unsigned long)(ldr - f) + 56 > m->img_size) {
+	/* wrap-safe span checks: off + size <= img_size */
+	if (m->text_size > m->img_size || m->text_off > m->img_size - m->text_size ||
+	    m->data_size > m->img_size || m->data_off > m->img_size - m->data_size ||
+	    ldrsize < 56 || ldrsize > m->img_size || ldroff > m->img_size - ldrsize) {
 		errno = EINVAL;
 		return -1;
 	}
+	ldr = f + ldroff;
 
+	/* loader header (64-bit): l_nsyms +4, l_nreloc +8, l_istlen +12,
+	 * l_nimpid +16, l_stlen +20, then the four 64-bit offsets. Every
+	 * table must lie inside the loader section (wrap-safe). */
 	m->nsyms = be32(ldr + 4);
 	m->nreloc = be32(ldr + 8);
+	unsigned long istlen = be32(ldr + 12), stlen = be32(ldr + 20);
 	m->nimp = be32(ldr + 16);
 	unsigned long impoff = be64(ldr + 24), stoff = be64(ldr + 32),
 		      symoff = be64(ldr + 40), rldoff = be64(ldr + 48);
-	if ((unsigned long)(ldr + impoff - f) + 1 > m->img_size ||
-	    (unsigned long)(ldr + stoff - f) + 1 > m->img_size ||
-	    (unsigned long)(ldr + symoff - f) + 24UL * m->nsyms > m->img_size ||
-	    (unsigned long)(ldr + rldoff - f) + 16UL * m->nreloc > m->img_size) {
-		errno = EINVAL;
-		return -1;
-	}
-	if ((unsigned long)m->nimp > m->img_size) {
+	if (impoff > ldrsize || istlen > ldrsize - impoff ||
+	    stoff > ldrsize || stlen > ldrsize - stoff ||
+	    m->nsyms < 0 || symoff > ldrsize ||
+	    (ldrsize - symoff) / 24 < (unsigned long)m->nsyms ||
+	    rldoff > ldrsize || (ldrsize - rldoff) / 16 < m->nreloc ||
+	    m->nimp < 0 || (unsigned long)m->nimp > istlen) {
 		errno = EINVAL;   /* each import needs at least its NULs */
 		return -1;
 	}
-	m->imp_base = xmalloc(sizeof(char *) * (m->nimp ? m->nimp : 1));
-	m->imp_mem = xmalloc(sizeof(char *) * (m->nimp ? m->nimp : 1));
-	m->deps = xmalloc(sizeof(struct lmod *) * (m->nimp ? m->nimp : 1));
-	/* zero the dep slots: deps[0] is never written (the dep loop starts
+	size_t nslot = m->nimp ? m->nimp : 1;
+	m->imp_base = xmalloc(sizeof(char *) * nslot);
+	m->imp_mem = xmalloc(sizeof(char *) * nslot);
+	/* zeroed dep slots: deps[0] is never written (the dep loop starts
 	 * at 1 -- imp 0 is the path list) and find_export_in walks every
 	 * slot (kloader-dl exposed the garbage pointer) */
-	memset(m->deps, 0, sizeof(struct lmod *) * (m->nimp ? m->nimp : 1));
-	char *p = (char *)ldr + impoff;
+	m->deps = calloc(nslot, sizeof(struct lmod *));
+	if (!m->imp_base || !m->imp_mem || !m->deps) {
+		errno = ENOMEM;
+		return -1;
+	}
+	/* import strings: three NUL-terminated strings per import (path
+	 * list, base, member), each terminated inside the l_istlen table */
+	char *p = (char *)ldr + impoff, *pend = p + istlen;
 	for (int i = 0; i < m->nimp; i++) {
-		for (int j = 0; j < 3; j++) {   /* path list, base, member */
-			/* bound the walk: a broken module must not run p past
-			 * the mapping (the page-rounded file mapping zero-fills
-			 * to its end, so a NUL is found before it) */
-			if ((unsigned char *)p >= m->img_base + m->img_len) {
+		for (int j = 0; j < 3; j++) {
+			char *nul = p < pend ? memchr(p, 0, pend - p) : 0;
+			if (!nul) {
 				errno = EINVAL;
 				return -1;
 			}
@@ -441,20 +484,35 @@ static int parse(struct lmod *m)
 				m->imp_base[i] = p;
 			else if (j == 2)
 				m->imp_mem[i] = p;
-			p += strlen(p) + 1;
+			p = nul + 1;
 		}
 	}
-	m->syms = xmalloc(sizeof(struct lsym) * (m->nsyms ? m->nsyms : 1));
-	memset(m->syms, 0, sizeof(struct lsym) * (m->nsyms ? m->nsyms : 1));
+	m->syms = calloc(m->nsyms ? m->nsyms : 1, sizeof(struct lsym));
+	if (!m->syms) {
+		errno = ENOMEM;
+		return -1;
+	}
+	const char *st = (char *)ldr + stoff;
 	for (int i = 0; i < m->nsyms; i++) {
 		unsigned char *s = ldr + symoff + 24 * i;
 		struct lsym *y = &m->syms[i];
+		unsigned long noff = be32(s + 8);
+		/* the name must start and end (NUL) inside l_stlen */
+		if (noff >= stlen || !memchr(st + noff, 0, stlen - noff)) {
+			errno = EINVAL;
+			return -1;
+		}
 		y->value = be64(s);
-		y->name = (char *)ldr + stoff + be32(s + 8);
+		y->name = st + noff;
 		y->scnum = (short)be16(s + 12);
 		y->type = s[14];
 		y->cls = s[15];
 		y->ifile = (int)be32(s + 16);
+		/* an import names its import file (0 = deferred) */
+		if ((y->type & L_IMPORT) && (y->ifile < 0 || (y->ifile > 0 && y->ifile >= m->nimp))) {
+			errno = EINVAL;
+			return -1;
+		}
 	}
 	m->rel = ldr + rldoff;
 	return 0;
@@ -579,6 +637,32 @@ static unsigned long self_export(const char *name)
 	return 0;
 }
 
+/* A libc.a(shr_64.o) (or member-less libc.a) import: bound to the
+ * running libc, never loaded from a file. */
+static int is_libc_import(struct lmod *m, int f)
+{
+	return !strcmp(m->imp_base[f], "libc.a") &&
+	       (!m->imp_mem[f][0] || !strcmp(m->imp_mem[f], "shr_64.o"));
+}
+
+/* The module behind import id f: the referenced dependency, else (a
+ * cyclic import, which holds no reference) the in-progress or loaded
+ * module of that identity, looked up now. */
+static struct lmod *dep_of(struct lmod *m, int f)
+{
+	if (m->deps[f])
+		return m->deps[f];
+	if (!m->imp_base[f][0])
+		return 0;
+	char dcanon[4096];
+	canon_of(m->imp_base[f], dcanon, sizeof dcanon);
+	__lock(&__loader_lock);
+	struct lmod *d = find_mod_locked(dcanon,
+					 m->imp_mem[f][0] ? m->imp_mem[f] : 0);
+	__unlock(&__loader_lock);
+	return d;
+}
+
 /* Resolve an import: from its import file's module, else deferred
  * (search the open's tree -- the aixemu model). /unix imports stay
  * unresolved in v1 (no guest-side /unix symbol table; file header). */
@@ -590,14 +674,19 @@ static unsigned long resolve(struct lmod *m, struct lsym *y, int depth)
 		return 0;   /* cycle or depth: give up (aixemu dies; we don't) */
 	y->resolving = 1;
 	unsigned long a = 0;
-	int f = y->ifile;
-	if (f > 0 && f < m->nimp && !strcmp(m->imp_base[f], "unix") &&
+	int f = y->ifile;   /* 0 (deferred) or a valid import id: parse */
+	struct lmod *dm;
+	if (f > 0 && f < m->nimp && is_libc_import(m, f)) {
+		/* the running libc first: a libc.a copy elsewhere in the
+		 * tree must not shadow it (single-instance contract) */
+		a = self_export(y->name);
+	} else if (f > 0 && f < m->nimp && !strcmp(m->imp_base[f], "unix") &&
 	    !m->imp_mem[f][0]) {
 		/* kernel import: unresolved in v1 */
-	} else if (f > 0 && f < m->nimp && m->deps[f]) {
-		struct lsym *e = find_export(m->deps[f], y->name);
+	} else if (f > 0 && f < m->nimp && (dm = dep_of(m, f))) {
+		struct lsym *e = find_export(dm, y->name);
 		if (e)
-			a = export_addr(m->deps[f], e, depth + 1);
+			a = export_addr(dm, e, depth + 1);
 	}
 	if (!a) {
 		struct lmod *owner = 0;
@@ -608,8 +697,8 @@ static unsigned long resolve(struct lmod *m, struct lsym *y, int depth)
 	if (!a) {
 		/* then the running libc's own exports (task 3 binding
 		 * order): libc.a-sourced or source-less (deferred) imports */
-		int src = f == 0 || (f < m->nimp &&
-			(!m->imp_base[f][0] || !strcmp(m->imp_base[f], "libc.a")));
+		int src = f == 0 || (f > 0 && f < m->nimp &&
+			(!m->imp_base[f][0] || is_libc_import(m, f)));
 		if (src)
 			a = self_export(y->name);
 	}
@@ -632,14 +721,23 @@ static int relocate_mod(struct lmod *m, int depth)
 		unsigned char type = rt & 0xff, bits = (rt >> 8 & 0x3f) + 1;
 		unsigned char *where = (unsigned char *)vaddr + sdelta(m, secnm);
 		unsigned long v;
-		/* bound the target: a broken relocation must not write wild
-		 * (every legitimate target is in the module's text or data
-		 * mapping; bound at the mapping ends, not the section starts) */
-		if (where < m->text_base || where >= m->text_base + m->text_len)
-			if (where < m->data_base || where >= m->data_base + m->data_len) {
-				errno = EINVAL;
-				return -1;
-			}
+		if (bits != 64 && bits != 32) {
+			errno = EINVAL;   /* unsupported operand width */
+			return -1;
+		}
+		/* bound the whole operand: a broken relocation must not write
+		 * wild (every legitimate target lies in the module's text or
+		 * data mapping; bound at the mapping ends, not the section
+		 * starts) */
+		unsigned long w = bits / 8;
+		int in_t = where >= m->text_base && where <= m->text_base + m->text_len &&
+			   (unsigned long)(m->text_base + m->text_len - where) >= w;
+		int in_d = where >= m->data_base && where <= m->data_base + m->data_len &&
+			   (unsigned long)(m->data_base + m->data_len - where) >= w;
+		if (!in_t && !in_d) {
+			errno = EINVAL;
+			return -1;
+		}
 		if (symndx < 3)
 			v = symndx == 0 ? m->tdelta : m->ddelta;
 		else {
@@ -659,12 +757,8 @@ static int relocate_mod(struct lmod *m, int depth)
 		}
 		if (bits == 64)
 			*(unsigned long *)where += v;
-		else if (bits == 32)
+		else
 			*(unsigned int *)where += (unsigned int)v;
-		else {
-			errno = EINVAL;
-			return -1;
-		}
 	}
 	return 0;
 }
@@ -735,8 +829,11 @@ static struct lmod *create_mod(const char *spec, const char *canon,
 		errno = EACCES;
 		return 0;
 	}
-	struct lmod *m = xmalloc(sizeof *m);
-	memset(m, 0, sizeof *m);
+	struct lmod *m = calloc(1, sizeof *m);
+	if (!m) {
+		errno = ENOMEM;
+		return 0;
+	}
 	m->spec = xstrdup(spec);
 	m->canon = xstrdup(canon);
 	if (member)
@@ -747,40 +844,54 @@ static struct lmod *create_mod(const char *spec, const char *canon,
 	if (lp && spec[strlen(spec) - 1] == ')') {
 		size_t fl = lp - spec;
 		m->file = xmalloc(fl + 1);
-		memcpy(m->file, spec, fl), m->file[fl] = 0;
+		if (m->file)
+			memcpy(m->file, spec, fl), m->file[fl] = 0;
 	} else {
 		m->file = xstrdup(spec);
 	}
+	if (!m->spec || !m->canon || (member && !m->member) || !m->file)
+		goto fail;   /* errno ENOMEM (xmalloc) */
 
 	unsigned long fsize;
 	unsigned char *base = map_file(m->file, &fsize);
 	if (!base)
 		goto fail;
+	/* own the mapping before anything else can fail */
+	m->img_base = base;
+	m->img_len = (fsize + K_PAGE - 1) & ~(K_PAGE - 1);
 	unsigned long msize = fsize;
 	unsigned char *img = base;
 	if (m->member) {
 		img = archive_member(base, fsize, m->member, &msize);
 		if (!img)
-			goto fail_unmap;
+			goto fail;
 	}
 	m->img = img;
-	m->img_base = base;
-	m->img_len = (fsize + K_PAGE - 1) & ~(K_PAGE - 1);
 	m->img_size = msize;
 
 	if (parse(m))
-		goto fail_unmap;
+		goto fail;
 	if (map_sections(m))
-		goto fail_unmap;
+		goto fail;
+
+	/* link the identity now, still loading: a cyclic dependency finds
+	 * it (and binds to it without a reference, dep_of) instead of
+	 * loading a second copy; a reentrant open of it is refused until
+	 * it is ready (loader_open) */
+	m->refs = 1;   /* the opener's reference */
+	m->loading = 1;
+	mod_register(m);
 
 	/* dependencies: "base(mem)" or "base", identity-deduped in the
 	 * module table. A dep that fails to load stays NULL (its imports
-	 * unresolved); the open continues. */
+	 * unresolved); the open continues. libc.a imports bind to the
+	 * running libc (resolve), never to a file copy. */
 	ctx->depth++;
 	for (int i = 1; i < m->nimp; i++) {
 		const char *b = m->imp_base[i];
 		if (!b[0] || !strcmp(b, ".") || !strcmp(b, "..") ||
-		    (!strcmp(b, "unix") && !m->imp_mem[i][0]))
+		    (!strcmp(b, "unix") && !m->imp_mem[i][0]) ||
+		    is_libc_import(m, i))
 			continue;
 		char dep[1024];
 		if (m->imp_mem[i][0])
@@ -790,11 +901,16 @@ static struct lmod *create_mod(const char *spec, const char *canon,
 		char dcanon[4096];
 		canon_of(b, dcanon, sizeof dcanon);
 		struct lmod *d;
+		int cyclic = 0;
 		__lock(&__loader_lock);
 		d = find_mod_locked(dcanon, m->imp_mem[i][0] ? m->imp_mem[i] : 0);
-		if (d)
-			d->refs++;   /* the parent's reference */
+		if (d && d->loading)
+			cyclic = 1;   /* an ancestor in this open: no reference */
+		else if (d)
+			d->refs++;    /* the parent's reference */
 		__unlock(&__loader_lock);
+		if (cyclic)
+			continue;
 		if (!d) {
 			d = create_mod(dep, dcanon,
 				       m->imp_mem[i][0] ? m->imp_mem[i] : 0, ctx);
@@ -805,29 +921,42 @@ static struct lmod *create_mod(const char *spec, const char *canon,
 	ctx->depth--;
 
 	if (relocate_mod(m, ctx->depth)) {
-		m->broken = 1;   /* never registered; fini skipped at free */
+		/* keep the relocation errno across cleanup: a dependency's
+		 * fini may run and touch errno */
+		int e = errno;
+		__lock(&__loader_lock);
+		mod_unlink_locked(m);
+		__unlock(&__loader_lock);
+		m->broken = 1;   /* never ready; fini skipped at free */
 		mod_free_own(m);
+		errno = e;
 		return 0;
 	}
-	m->refs = 1;   /* the opener's reference */
-	mod_register(m);
+	m->loading = 0;
 	run_rtinit(m, 0);   /* constructors run on open (oracle: kloader-dl);
-			     * registered first, so a reentrant init sees it */
+			     * ready first, so a reentrant init sees it */
 	return m;
 
-fail_unmap:
-	if (m->img_base)
-		__k_munmap(m->img_base, m->img_len);
 fail:
-	free(m->canon);
-	free(m->spec);
-	free(m->file);
-	free(m->member);
-	free(m->imp_base);
-	free(m->imp_mem);
-	free(m->deps);
-	free(m->syms);
-	free(m);
+	{
+		int e = errno;
+		if (m->text_base)
+			__k_munmap(m->text_base, m->text_len);
+		if (m->data_base)
+			__k_munmap(m->data_base, m->data_len);
+		if (m->img_base)
+			__k_munmap(m->img_base, m->img_len);
+		free(m->canon);
+		free(m->spec);
+		free(m->file);
+		free(m->member);
+		free(m->imp_base);
+		free(m->imp_mem);
+		free(m->deps);
+		free(m->syms);
+		free(m);
+		errno = e;
+	}
 	return 0;
 }
 
@@ -875,6 +1004,16 @@ static long loader_open(const char *spec, int want_member, void **img_out)
 	}
 	__lock(&__loader_lock);
 	struct lmod *m = find_mod_locked(canon, member[0] ? member : 0);
+	if (m && m->loading) {
+		/* a reentrant open (e.g. from a dependency's constructor) of
+		 * a module whose open is still in progress: its relocations
+		 * are not done, so no usable handle exists yet. Refused
+		 * rather than loading a second copy; errno *(assumed)* --
+		 * the AIX answer for this case is not observed. */
+		__unlock(&__loader_lock);
+		errno = EBUSY;
+		return -EBUSY;
+	}
 	if (m) {
 		long slot = slot_alloc_locked();
 		if (!slot) {
@@ -1016,6 +1155,25 @@ long __aix_loader_data_base(long handle)
 	}
 	return (long)m->data;
 }
+
+/* load()'s return value: the module's entry point (the relocated entry
+ * descriptor, a function pointer) when it has one, else its data base.
+ * Per IBM's public load() documentation *(assumed)*; only the data-base
+ * case is VM-observed (obs 12: our kit's -shared modules carry no
+ * entry point). */
+static unsigned long load_value(struct lmod *m)
+{
+	return m->entry_vaddr ? m->entry_vaddr + m->ddelta
+			      : (unsigned long)m->data;
+}
+
+static long loader_load_value(long handle)
+{
+	__lock(&__loader_lock);
+	struct lmod *m = slot_get(handle);
+	__unlock(&__loader_lock);
+	return m ? (long)load_value(m) : 0;
+}
 /* ==========================================================================
  * PUBLIC API (Task 2): dlopen/dlsym/dlclose/dlerror + the load family,
  * over the core above. Oracle: kloader-dl 13/13 on real AIX 7.2 TL4 SP2
@@ -1138,15 +1296,16 @@ void *dlsym(void *handle, const char *name)
 	return a;
 }
 
-/* Is p a loaded module's data base? The oracle's unload/loadbind entry
- * values are load() returns. (The module table IS the load cache now --
- * task-3 ruling (a): identity + refcount, no separate raw-spec cache.) */
+/* Is p a ready module's load() value (entry point or data base)? The
+ * oracle's unload/loadbind entry values are load() returns. (The module
+ * table IS the load cache now -- task-3 ruling (a): identity +
+ * refcount, no separate raw-spec cache.) */
 static int known_data_base(void *p)
 {
 	__lock(&__loader_lock);
 	int found = 0;
 	for (struct lmod *m = mod_list; m; m = m->next)
-		if ((long)m->data == (long)p) {
+		if (!m->loading && load_value(m) == (unsigned long)p) {
 			found = 1;
 			break;
 		}
@@ -1209,10 +1368,10 @@ void *load(const char *path, unsigned flags, const char *libpath)
 		: __aix_loader_open_plain(path, 0);
 	if (h < 0)
 		return 0;   /* errno from the core (obs 13: ENOENT) */
-	void *db = (void *)__aix_loader_data_base(h);
+	void *db = (void *)loader_load_value(h);
 	__aix_loader_slot_drop(h);
 	errno = saved_errno;
-	return db;   /* obs 12: the module DATA base */
+	return db;   /* obs 12: the module DATA base (entryless module) */
 }
 
 int loadbind(int flag, void *export_ptr, void *import_ptr)
@@ -1253,6 +1412,12 @@ int unload(void *fp)
  * L_GETINFO (2) only; other commands -> -1 + EINVAL *(assumed)*. Buffer
  * validation mirrors the kernel's kloadquery (too small -> ENOMEM;
  * errno untouched on success). */
+static unsigned long ld_stride(struct lmod *m)
+{
+	return (48 + strlen(m->file) + 1 +
+		(m->member ? strlen(m->member) : 0) + 1 + 7) & ~7UL;
+}
+
 int loadquery(int cmd, void *buf, unsigned int len)
 {
 	int saved_errno = errno;
@@ -1265,35 +1430,42 @@ int loadquery(int cmd, void *buf, unsigned int len)
 		return -1;
 	}
 	__lock(&__loader_lock);
-	/* pass 1: how many records fit (ld_info prefix 48, measured, +
-	 * filename, 8-aligned stride) */
-	int n = 0;
+	/* pass 1: the whole list must fit (ld_info prefix 48, measured, +
+	 * filename NUL + member NUL -- sys/ldr.h -- 8-aligned stride);
+	 * a partial list would look complete, so a short buffer is ENOMEM
+	 * with nothing written */
 	unsigned long used = 0;
-	for (struct lmod *m = mod_list; m; m = m->next) {
-		unsigned long stride = (48 + strlen(m->file) + 1 + 7) & ~7UL;
-		if (used + stride > len)
-			break;
-		n++;
-		used += stride;
+	for (struct lmod *m = mod_list; m; m = m->next)
+		if (!m->loading)
+			used += ld_stride(m);
+	if (used > len) {
+		__unlock(&__loader_lock);
+		errno = ENOMEM;
+		return -1;
 	}
 	/* pass 2: fill + chain (next offset, 0 for the last) */
 	unsigned long off = 0;
-	struct lmod *m = mod_list;
-	for (int i = 0; i < n && m; i++, m = m->next) {
-		unsigned long stride = (48 + strlen(m->file) + 1 + 7) & ~7UL;
-		struct aix_loader_info *li =
-			(struct aix_loader_info *)((char *)buf + off);
-		li->li_next = i + 1 < n ? (unsigned int)stride : 0;
+	struct aix_loader_info *li = 0;
+	for (struct lmod *m = mod_list; m; m = m->next) {
+		if (m->loading)
+			continue;
+		unsigned long stride = ld_stride(m);
+		if (li)
+			li->li_next = (unsigned int)((char *)buf + off - (char *)li);
+		li = (struct aix_loader_info *)((char *)buf + off);
+		li->li_next = 0;
 		li->li_flags = 0;
 		li->li_fd = -1;
 		li->li_textorg = m->text;
 		li->li_textsize = m->text_size;
 		li->li_dataorg = m->data;
 		li->li_datasize = m->bss_end - m->data_vaddr;
-		strcpy(li->li_filename, m->file);
+		size_t fl = strlen(m->file) + 1;
+		memcpy(li->li_filename, m->file, fl);
+		strcpy(li->li_filename + fl, m->member ? m->member : "");
 		off += stride;
 	}
-	if (!n)
+	if (!li)
 		*(unsigned int *)buf = 0;   /* empty list */
 	__unlock(&__loader_lock);
 	errno = saved_errno;

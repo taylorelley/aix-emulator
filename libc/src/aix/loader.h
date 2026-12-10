@@ -56,9 +56,12 @@ struct aix_loader_info {
 };
 int __aix_loader_info(long handle, char *buf);
 
-/* Run the module's fini entries (VERIFIED on the VM: kmodref probe
- * under LIBPATH, AIX 7.2 TL4 SP2 -- dtor ran on the last close; see
- * docs/abi/aixlibc.md § Implementation status), unmap, free the slot.
+/* Free the handle slot and drop its module reference. The module's
+ * fini entries run, and it is unmapped, only when its LAST reference
+ * goes (other handles, a load() reference held by the table, or a
+ * parent's dependency reference keep it live) -- VERIFIED on the VM:
+ * kmodref probe under LIBPATH, AIX 7.2 TL4 SP2, dtor ran on the last
+ * close; see docs/abi/aixlibc.md § Implementation status.
  * Returns 0, or -EINVAL (errno EINVAL) for a bogus handle. */
 int __aix_loader_close(long handle);
 

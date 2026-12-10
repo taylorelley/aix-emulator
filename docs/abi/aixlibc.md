@@ -448,15 +448,18 @@ in `libc/private.exports`):
   the cwd).
 - **Oracle verification**: kloader-dl's 13/13 contract set reproduces
   under aixemu AND on the VM with our libs (handles small-int + new per
-  call, constructors run on dlopen, dlerror one-shot + the recorded
+  call, dlerror one-shot + the recorded
   catalog/strerror/"Function not implemented (<name>)" patterns, errno
   ENOENT 2 / EACCES 13 / EINVAL 22, load's L_LOADMEMBER 0x100 + DATA-base
   return + idempotence + errno-untouched-on-success, loadbind/unload,
-  loadquery sees the module). dlsym returns the descriptor address
-  (dataorg+8 for functions — the fnptr-is-descriptor convention,
-  docs/abi/aixemu.md).
-- **Contract status after VM verification** (kmodref + kmod2 probes,
-  .superagent/sdd/2026-12-09-dlopen-loader/m2-vm-results.md):
+  loadquery sees the module). kloader-dl does not check that the
+  constructor ran (greet returns a positive count either way); the
+  constructor evidence is the -O0 kmod2/kmod3 probes (below). dlsym
+  returns the descriptor address (dataorg+8 for functions — the
+  fnptr-is-descriptor convention, docs/abi/aixemu.md).
+- **Contract status after VM verification** (kmodref + kmod2 probes;
+  this list is the tracked summary, the raw session results are not in
+  the repository):
   - fini-on-dlclose **VERIFIED on the VM** — the dtor runs when the last
     reference goes (IBM refcount parity: two handles of one module → the
     dtor runs once, on the last close).
@@ -477,6 +480,30 @@ in `libc/private.exports`):
   next-word 0 — ambiguous with a one-record list by the chain format
   alone, so probes must zero their buffer before querying (kmodref
   does).
+- **Loader edge contracts** (not VM-observed; from IBM's public
+  load/loadquery documentation or chosen for safety):
+  - `load()` returns the module's entry point (the relocated o_entry
+    descriptor) when the module has one, else the data base
+    *(assumed)*; `loadbind`/`unload` accept either value. Our kit's
+    -shared modules have no entry point (o_snentry 0, o_entry -1), so
+    the observed data-base return (obs 12) is that fallback.
+  - `loadquery(L_GETINFO)` writes the whole list or nothing: a buffer
+    too small for every record is -1/ENOMEM *(assumed)*. Each record is
+    the 48-byte prefix, the filename, NUL, the member name (empty for a
+    plain file), NUL, padded to 8 (sys/ldr.h layout).
+  - A module is in the table while it loads. A cyclic import (A imports
+    B imports A) binds to the in-progress module without a reference,
+    so there is one copy and no reference cycle; a reentrant open of a
+    module whose open is still in progress (e.g. from a dependency's
+    constructor) fails EBUSY *(assumed)*, and loadquery does not list
+    it yet.
+  - `libc.a(shr_64.o)` (or member-less `libc.a`) imports always bind to
+    the running libc; such a dependency is never loaded from a file.
+  - Malformed modules and archives (tables outside the loader section,
+    unterminated names or import strings, bad import ids, relocation
+    operands past a mapping, archive member chains that loop) fail
+    EINVAL; an allocation failure during an open fails ENOMEM instead
+    of aborting.
 - **Recorded limitations (v1):**
   - `/unix` imports of a loaded module stay unresolved: guest code has
     no /unix symbol table. The libc chain works (a loaded module's

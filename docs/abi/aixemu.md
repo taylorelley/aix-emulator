@@ -44,7 +44,8 @@ clang drops unused static constructors at -O1+ and constant-folds simple
 ones** — a -O2 -shared module can carry NO `__rtinit` yet still print the
 constructor's side-effect value (greet's "init=42" was a compile-time
 constant, not evidence the ctor ran). Constructor verification needs -O0
-modules (tests/runtime/shlib, the M2 kmod2/kmod3 probes).
+modules (the M2 kmod2/kmod3 probes; tests/runtime/shlib builds at -O2,
+so it is not one).
 
 ## Exec context (r18) and kernel data
 

@@ -193,8 +193,9 @@ on TODO 2 (sockets).
       `docs/abi/aixlibc.md`.
       Answer (2026-12-09, three VM probe rounds): the black box is mapped
       (kloader-dl 13/13 — contracts in `docs/abi/aixlibc.md` § Loader
-      interface: small-integer handles, constructors run on dlopen,
-      `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
+      interface: small-integer handles, constructors run on dlopen
+      (that one shown by the -O0 kmod2/kmod3 probes; kloader-dl's score
+      covers only the assertions it makes), `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
       ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on success).
       The callback block table holds 15 contiguous valid descriptors
       (+0..+112, +80 = terminate-modules, one TOC; kloader-block
@@ -215,7 +216,8 @@ on TODO 2 (sockets).
       aixemu callback changes were needed** — the guest mini-loader binds
       a loaded module's imports itself, so the aixemu loader stayed
       untouched. Verified: kloader-dl 13/13 + kmodref 11/11 under aixemu
-      and on the VM with our libs (m2-vm-results.md); shlib runtime test
+      and on the VM with our libs (summary: docs/abi/aixlibc.md § Contract
+      status after VM verification); shlib runtime test
       in `tests/libc/run.sh` (14 PASS). Quirk noted: a fresh-worktree
       build of one intermediate commit hit a layout-sensitive BFD
       assertion (xcofflink.c:2973) — same commit builds in the main

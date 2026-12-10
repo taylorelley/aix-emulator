@@ -310,9 +310,14 @@ green under aixemu; VM-verified where noted):
   state; /unix imports of loaded modules stay unresolved in v1).
 - **Module identity + refcount** (VM-driven ruling): identity =
   canonicalized path (realpath) + member; one handle = one reference;
-  the fini entries run on the LAST close (IBM refcount parity — VM
-  verified with the kmodref probe: dtor once, loadquery one record per
-  module, handle reuse after close).
+  the fini entries run when the LAST reference is released (IBM
+  refcount parity — VM verified with the kmodref probe: dtor once,
+  loadquery one record per module, handle reuse after close). A
+  load() reference is held by the module table and never released
+  (unload is a no-op), so after a load() the last dlclose does not run
+  fini. One record per module holds under the single-threaded loader
+  contract; two threads opening the same module for the first time
+  concurrently may still register two.
 - **Rejected routes (evidence-cited):** the system-loader callback
   entries are NOT black-box callable (kblock-call: 14 entries × 7 shapes,
   read-only loader region, r2-writing prologues — negative result,

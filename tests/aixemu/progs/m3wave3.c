@@ -28,14 +28,13 @@
  *   SV). ENOSYS stub with an M2 merge note; the probe pins that.
  *
  * The regcmp/regex mapping pinned here (documented *(assumed)* in
- * libc/src/aix/regex7.c): musl's POSIX ERE behind the V7 surface —
- * \( \) are the only groups, * . [...] ^ $ pass through, + ? { } |
- * and bare ( ) are V7 literals (escaped for ERE), \ escapes keep
- * their meaning; regex returns a pointer into the subject string at
- * the match, NULL for no match; regcmp returns NULL for an invalid
- * pattern. V7 substitution varargs and group-output varargs are
- * accepted and ignored (no crash); the probe pins the two-argument
- * forms.
+ * libc/src/aix/regex7.c): musl's POSIX ERE behind the regcmp surface —
+ * regcmp concatenates its (char *)0-terminated arguments; * . [...]
+ * ^ $ + {m,n} and ( ) are operators, (re)$n copies the group's text to
+ * regex's (n+1)th argument after the subject, ? and | are literals, \c
+ * is the literal c; regex returns a pointer just past the match and
+ * sets __loc1 to its start, NULL for no match; regcmp returns NULL for
+ * an invalid pattern, and its token is released with free().
  *
  * Build and run (link the archive directly, as for the m3wave1 probe):
  *   build/aixkit/bin/aix-cc -O1 tests/aixemu/progs/m3wave3.c \
@@ -55,12 +54,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 
 /* Hand-declared per AIX 7.2 <libgen.h> (private reference; see header). */
 char *regcmp(const char *, ...);
 char *regex(const char *, const char *, ...);
+extern char *__loc1;
 
 /* Hand-declared per AIX 7.2 <acl.h> (private reference; the built
  * sysroot carries no acl.h). */
@@ -111,43 +112,72 @@ int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
 
-	/* ---- regcmp/regex: the V7-over-ERE mapping ---- */
-	char *p = regcmp("abc");
+	/* ---- regcmp/regex: the regcmp-over-ERE mapping ---- */
+	const char *subj = "xyzabc!";
+	char *p = regcmp("abc", (char *)0);
 	chk(p != 0, "regcmp compiles a literal");
-	chk(p && !strcmp(regex(p, "xyzabc"), "abc"), "literal match returns the match point");
+	chk(p && regex(p, subj) == subj + 6, "regex returns the character after the match");
+	chk(p && __loc1 == subj + 3, "__loc1 is the match start");
 	chk(p && regex(p, "abd") == 0, "literal miss is NULL");
+	free(p);
 
-	p = regcmp("a.c");
+	p = regcmp("^ab", "cd$", (char *)0);
+	chk(p && regex(p, "abcd") != 0, "regcmp concatenates its arguments");
+	chk(p && regex(p, "abXY") == 0, "every fragment is compiled");
+	free(p);
+
+	p = regcmp("a.c", (char *)0);
 	chk(p && regex(p, "abc") != 0, "dot matches any character");
 	chk(p && regex(p, "ac") == 0, "dot needs its character");
 
-	p = regcmp("a[b-d]c");
+	p = regcmp("a[b-d]c", (char *)0);
 	chk(p && regex(p, "abc") != 0, "character class matches");
 	chk(p && regex(p, "aec") == 0, "character class excludes");
 
-	p = regcmp("^abc$");
+	p = regcmp("^[^]+]$", (char *)0);
+	chk(p && regex(p, "\\") != 0, "] after [^ is a class member");
+	chk(p && regex(p, "+") == 0, "the class excludes ] and +");
+	chk(p && regex(p, "]") == 0, "the class excludes ]");
+
+	p = regcmp("^abc$", (char *)0);
 	chk(p && regex(p, "abc") != 0, "anchors match the whole string");
 	chk(p && regex(p, "xabcy") == 0, "^...$ is not a substring search");
 	chk(p && regex(p, "abcx") == 0, "$ anchors the string end");
 
-	p = regcmp("a\\(bc\\)d");
-	chk(p && regex(p, "abcd") != 0, "\\( \\) group contents are required");
+	p = regcmp("a(bc)d", (char *)0);
+	chk(p && regex(p, "abcd") != 0, "( ) group contents are required");
 	chk(p && regex(p, "abd") == 0, "group contents are not optional");
+	p = regcmp("a\\(b", (char *)0);
+	chk(p && regex(p, "a(b") != 0, "\\( is a literal paren");
 
-	p = regcmp("a\\*b");
+	p = regcmp("a\\*b", (char *)0);
 	chk(p && regex(p, "a*b") != 0, "\\* is a literal star");
 	chk(p && regex(p, "axb") == 0, "\\* does not become a quantifier");
-	p = regcmp("a*b");
+	p = regcmp("a*b", (char *)0);
 	chk(p && regex(p, "aaab") != 0, "bare * is a quantifier");
 	const char *star = "a*b";
-	chk(p && regex(p, star) == star + 2,
+	chk(p && regex(p, star) == star + 3 && __loc1 == star + 2,
 	    "bare * quantifies 'a' (the match starts at the 'b', not the star)");
 
-	p = regcmp("a+b");
-	chk(p && regex(p, "a+b") != 0, "+ is a V7 literal");
-	chk(p && regex(p, "ab") == 0, "+ does not become a quantifier");
+	p = regcmp("^[0-9]+$", (char *)0);
+	chk(p && regex(p, "123") != 0, "+ is one-or-more");
+	chk(p && regex(p, "") == 0, "+ needs one");
+	p = regcmp("^a{2,3}$", (char *)0);
+	chk(p && regex(p, "aa") != 0 && regex(p, "aaa") != 0, "{m,n} repeats");
+	chk(p && regex(p, "a") == 0 && regex(p, "aaaa") == 0, "{m,n} bounds");
+	p = regcmp("a?b", (char *)0);
+	chk(p && regex(p, "a?b") != 0 && regex(p, "b") == 0, "? is a literal");
 
-	chk(regcmp("*") == 0, "regcmp rejects a dangling quantifier");
+	char out0[16] = "unset", out1[16] = "unset";
+	p = regcmp("(abc)$0", (char *)0);
+	chk(p && regex(p, "xabc", out0) != 0 && !strcmp(out0, "abc"),
+	    "(re)$0 copies the group to the first output argument");
+	p = regcmp("([a-z]+)$1:([0-9]+)$0", (char *)0);
+	chk(p && regex(p, "key:42", out0, out1) != 0 &&
+	    !strcmp(out0, "42") && !strcmp(out1, "key"),
+	    "$n selects the (n+1)th output argument");
+
+	chk(regcmp("*", (char *)0) == 0, "regcmp rejects a dangling quantifier");
 
 	/* ---- aclx*: ENOSYS stubs (no kernel ACL interface in this libc) ---- */
 	acl_type_t type;

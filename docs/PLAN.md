@@ -321,7 +321,8 @@ exports file's comment header):
 
 84 names total; 1,599 names remain missing (1,549 of AIX's 3,148 exports
 provided). All export classes match AIX's list (DS/RW as in
-`sysroot/libs/libc.a/shr_64.o.exports`).
+`sysroot/libs/libc.a/shr_64.o.exports`). A review follow-up added
+`__loc1` (regex's match start), one more provided name not counted above.
 
 **Load-gate evidence** (the plan's bar: the binaries load and run to their
 own failures; "usage error or argument failure is a PASS — it proves the

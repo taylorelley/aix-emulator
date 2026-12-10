@@ -222,9 +222,9 @@ on TODO 2 (sockets).
       - [x] the `__x*` locale-object variants (wave 2b: 32 names —
             thin adapters over the current locale; the handle-
             insensitivity divergence from AIX is named in localex.c).
-      - [x] `regcmp`/`regex` (wave 3: the V7 surface over musl's POSIX
-            ERE; the mapping is *(assumed)* and probe-pinned —
-            varargs accepted and ignored).
+      - [x] `regcmp`/`regex` (wave 3: the regcmp dialect over musl's
+            POSIX ERE, with `(re)$n` capture outputs and `__loc1`; the
+            mapping is *(assumed)* and probe-pinned).
       - [x] utmp/utmpx (task 6: the 7 `_r` names ENOSYS-stubbed — zero
             64-bit usage, 32-bit-relevant only (TODO 6); the non-`_r`
             variants were already provided).

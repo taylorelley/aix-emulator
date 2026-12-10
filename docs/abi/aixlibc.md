@@ -93,18 +93,19 @@ the built `shr_64.o`).
   arrays; `_AF_rmutex` is *(assumed)* a 64-byte AIX-model pthread mutex
   (word[1]=2 static-initialiser flag) so helper code locking it through
   this libc's pthreads operates on a valid object.
-- **regcmp/regex (wave 3):** the V7 pair behind musl's POSIX ERE engine
-  (the AIX-layout `regex_t` this libc stages; musl's TRE engine stores
-  its TNFA in `re_comp` via the patched `TRE_REGEX_T_FIELD`). The
-  V7→ERE mapping is *(assumed)* and probe-pinned (m3wave3): `\( \)` are
-  the groups; `* . [..] ^ $` pass through; `+ ? { } |` and bare `( )`
-  are V7 literals (escaped for ERE); `\` escapes keep their meaning.
-  Varargs (regcmp's V7 substitution strings, regex's group-output
-  pointers) are accepted and ignored — writing regex's varargs would
-  risk faulting callers that pass non-pointer values (csum's measured
-  call sites pass computed values in the vararg registers). regcmp
-  returns a never-freed compiled pattern (V7 has no free API; IBM's
-  regcmp mallocs its program too — measured).
+- **regcmp/regex (wave 3):** the SVR4/AIX regcmp dialect behind musl's
+  POSIX ERE engine (the AIX-layout `regex_t` this libc stages). The
+  mapping is *(assumed)* and probe-pinned (m3wave3): regcmp compiles the
+  concatenation of its `(char *)0`-terminated arguments; `* . [..] ^ $ +
+  {m,n}` and `( )` are operators; `(re)$n` copies the group's match to
+  regex's (n+1)th argument after the subject (output arguments are read
+  only up to the highest `$n` the pattern names, so callers that request
+  no capture may pass anything there); `?` and `|` are literals; `\c` is
+  the literal c; `]` is literal first in a class, also after `[^`. regex
+  returns a pointer just past the match and sets `__loc1` (exported data)
+  to its start, NULL for no match. The token is one malloc'd block (ERE
+  text plus the `$n` map), so `free(token)` releases it completely;
+  regex recompiles per call.
 - **aclx\* (wave 3):** ENOSYS stubs — the kernel ACL syscalls
   (`__statxacl`/`__chxacl`/`__aclxcntl`) are imported and re-exported
   (unix.imp) but libc has no internal declaration for them, aixemu does

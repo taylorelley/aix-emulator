@@ -40,8 +40,11 @@ packages (e.g. zlib, a small autoconf project, Lua) and run their test suites on
 the VM, and add C++ (libc++/libc++abi).
 
 ### Phase 4: Packaging
-Installable toolchain releases, documentation, CI that runs linktests and ABI
-checks (VM tests optional/manual), licence review of committed facts.
+Installable toolchain releases, documentation, CI that builds the toolchain
+from scratch and runs the ABI checks and a link smoke test (VM tests
+optional/manual; the full linktests need IBM's libraries from `private/`,
+so they run locally or on the VM, not in CI), licence review of committed
+facts.
 
 ### Phase 5 (optional)
 32-bit target; "Wine for AIX" research using the `/unix` import boundary

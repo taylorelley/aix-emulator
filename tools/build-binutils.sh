@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Build GNU binutils targeting AIX (XCOFF32 + XCOFF64) into build/toolchain.
+# Pinned by version and sha256.
 #   tools/build-binutils.sh [VERSION]
 set -euo pipefail
 
 ver=${1:-2.47}
+# sha256 of binutils-$ver.tar.xz, from the GNU release announcement
+# (lists.gnu.org/archive/html/info-gnu/2026-07/msg00006.html). Bump with ver.
+sha=154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
 root=$(cd "$(dirname "$0")/.." && pwd)
 b="$root/build"
 mkdir -p "$b/src" "$b/binutils-aix"
 
 tarball="$b/src/binutils-$ver.tar.xz"
 [[ -s "$tarball" ]] || curl -sSfL -o "$tarball" "https://ftp.gnu.org/gnu/binutils/binutils-$ver.tar.xz"
+echo "$sha  $tarball" | sha256sum -c --quiet
 [[ -d "$b/src/binutils-$ver" ]] || tar xf "$tarball" -C "$b/src"
 
 # aixkit patches (tools/patches/binutils-*.patch), applied once.

@@ -1,8 +1,9 @@
-# aixkit (working name)
+# aixkit
 
 Open-source toolset for building 64-bit AIX software on Linux, built clean-room
 from public documentation, permissively licensed open-source facts, and private
-study of licensed AIX 7.2 media for interoperability. See `docs/PROVENANCE.md`.
+study of licensed AIX 7.2 media for interoperability. See `docs/PROVENANCE.md`
+and the [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) for how to build and use it.
 
 Status: C and C++ programs built on Linux run on AIX 7.2 (QEMU VM): the
 runtime suite (tests/runtime) passes, and zlib, Lua 5.4 (official test
@@ -51,13 +52,16 @@ Requires clang (18+), python3, gcc/make (for binutils), cmake (for libc++).
 
 ## Status and plan
 
-See `docs/PLAN.md` for current status, phases and the to-do list. Main gaps:
-nothing has run on AIX yet (the test VM is being set up), libm and the
-compiler runtime are placeholders, and the target is 64-bit only.
+See `docs/PLAN.md` for current status, phases and the to-do list, and
+`docs/USER-GUIDE.md` for building and using the toolchain. The 64-bit target
+is verified on AIX 7.2: the runtime suite (tests/runtime) passes on the QEMU
+VM, and zlib, Lua 5.4 (official test suite) and SQLite pass on AIX
+(tests/ports). libm (musl) and the compiler runtime (compiler-rt builtins)
+are built and verified; 32-bit AIX (XCOFF32) is a planned follow-up.
 
-Headers: musl 1.2.6 (`third_party/musl`, MIT, unmodified) + AIX overlay
-(`sysroot/include-aix`) + measured values (`sysroot/abi/macros.facts`),
-assembled by `tools/mkheaders.sh`.
+Headers: musl 1.2.6 (`third_party/musl`, MIT, with committed AIX adaptations)
++ AIX overlay (`sysroot/include-aix`) + measured values
+(`sysroot/abi/macros.facts`), assembled by `tools/mkheaders.sh`.
 
 ## aixemu: run existing AIX programs on Linux (experimental)
 

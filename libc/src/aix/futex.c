@@ -75,6 +75,10 @@ long __aix_futex_wait(int *addr, int val, const struct timespec *ts)
 	if (td->wake_pipe[0] == -1) {
 		if (__k_pipe(td->wake_pipe))
 			return -EMFILE;
+		/* Library-internal fds must not leak into an exec'd image.
+		 * AIX F_SETFD 2, FD_CLOEXEC 1 (sysroot/abi/macros.facts). */
+		__k_kfcntl(td->wake_pipe[0], 2, 1);
+		__k_kfcntl(td->wake_pipe[1], 2, 1);
 	}
 
 	__lock(&futex_table_lock);

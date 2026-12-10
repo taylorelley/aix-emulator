@@ -1,6 +1,7 @@
 /* aixlibc: pthreads over AIX kernel threads (docs/abi/aixlibc.md § Kernel
  * threads). Public pthread_t = kernel thread id. */
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,6 +224,7 @@ int __aixlibc_pthread_attr_setstacksize(void *attr, size_t size)
 	struct aix_pthread_attr **slot = attr;
 	if (!slot || !*slot) return EINVAL;
 	if (size < 16384) return EINVAL;   /* PTHREAD_STACK_MIN (macros.facts) */
+	if (size > (size_t)LONG_MAX) return EINVAL;   /* create could not honour it */
 	(*slot)->stacksize = (long)size;
 	return 0;
 }
@@ -264,7 +266,7 @@ int __aixlibc_pthread_attr_getdetachstate(const void *attr, int *state)
 int __aixlibc_pthread_setcancelstate(int state, int *oldstate)
 {
 	(void)state;
-	if (oldstate) *oldstate = 0;   /* PTHREAD_CANCEL_ENABLE: nothing cancels */
+	if (oldstate) *oldstate = 1;   /* AIX PTHREAD_CANCEL_ENABLE (macros.facts) */
 	return 0;
 }
 
@@ -477,7 +479,8 @@ int __aixlibc_pthread_mutex_init(void *m, const void *attr)
 {
 	long *w = m;
 	(void)attr;              /* Task 4 reads the mutex attributes */
-	if (w[1] == 2) return 0; /* PTHREAD_MUTEX_INITIALIZER: already ready */
+	/* Always clear the lock word: init may be handed storage whose flag
+	 * word happens to read 2. A static initializer's lock word is 0. */
 	w[2] = 0;                /* unlocked */
 	return 0;
 }
@@ -582,8 +585,11 @@ int __aixlibc_pthread_cond_init(void *c, const void *attr)
 {
 	long *w = c;
 	(void)attr;              /* Task 4 reads the cond attributes */
-	if (w[4] == 2) return 0; /* PTHREAD_COND_INITIALIZER: already ready */
+	/* Reset the live words whatever the flag word holds: a stale flag
+	 * must not keep a stale seq. The static-init flag itself is kept. */
+	long flag = w[4];
 	for (int i = 0; i < 6; i++) w[i] = 0;   /* zero the words: seq = 0 */
+	if (flag == 2) w[4] = 2;
 	return 0;
 }
 
@@ -663,8 +669,10 @@ int __aixlibc_pthread_rwlock_init(void *r, const void *attr)
 {
 	long *w = r;
 	(void)attr;
-	if (w[0] == 2) return 0; /* PTHREAD_RWLOCK_INITIALIZER: already ready */
-	for (int i = 0; i < 10; i++) w[i] = 0;
+	/* Reset the live words whatever the flag word holds: a stale flag
+	 * must not keep stale lock state. The static-init flag itself is kept. */
+	for (int i = 1; i < 10; i++) w[i] = 0;
+	if (w[0] != 2) w[0] = 0;
 	return 0;
 }
 

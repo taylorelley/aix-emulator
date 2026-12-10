@@ -2,7 +2,8 @@
 # Run a 32-bit AIX program on Linux:  aixemu/aixemu32 [--lib DIR]... PROGRAM [ARG]...
 # The 32-bit counterpart of aixemu/aixemu: runs the program under qemu-ppc +
 # aixemu32-loader (ruling 1). AIXEMU_LIB defaults to build/libc32 (the open
-# 32-bit libc); point it elsewhere (e.g. a 32-bit AIX library set) as needed.
+# 32-bit libc; build/libc for a 64-bit program); point it elsewhere (e.g. a
+# 32-bit AIX library set) as needed.
 # A 64-bit (0x01F7) program is handed back to the 64-bit aixemu (qemu-ppc64 +
 # aixemu-loader) by the loader's width dispatch -- see aixemu/main.c.
 # -B 0x10000000 is the 32-bit guest base (page 0 + kernel millicode mapping);
@@ -15,7 +16,19 @@ qemu32=${AIXEMU_QEMU32:-$root/build/qemu-aix/dist/bin/qemu-ppc}
 loader32=${AIXEMU_LOADER32:-$root/build/aixemu/aixemu32-loader}
 qemu=${AIXEMU_QEMU:-$root/build/qemu-aix/dist/bin/qemu-ppc64}
 loader=${AIXEMU_LOADER:-$root/build/aixemu/aixemu-loader}
-lib=${AIXEMU_LIB:-$root/build/libc32}
+# The default library set follows the program's width: build/libc32 holds
+# only shr.o, so a 64-bit program handed to aixemu gets build/libc (shr_64.o).
+prog=
+skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case $a in --lib|--argv0) skip=1 ;; --) ;; -*) ;; *) prog=$a; break ;; esac
+done
+if [ -n "$prog" ] && [ "$(od -An -tx1 -N2 "$prog" 2>/dev/null | tr -d ' ')" = 01f7 ]; then
+  lib=${AIXEMU_LIB:-$root/build/libc}
+else
+  lib=${AIXEMU_LIB:-$root/build/libc32}
+fi
 export AIXEMU_ROOT=${AIXEMU_ROOT-$root/private/aixroot}
 [ -x "$loader32" ] || "$here/build.sh" >/dev/null || exit 1
 [ -x "$qemu32" ] || { echo "aixemu32: $qemu32 missing (vm/build-qemu.sh builds it)" >&2; exit 1; }

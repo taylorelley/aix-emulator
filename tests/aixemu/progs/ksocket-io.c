@@ -285,16 +285,18 @@ int main(void)
 					mh.msg_iov = riov;
 					mh.msg_iovlen = 1;
 					mh.msg_flags = 0x5A5A5A5A;
-					r = k_esendto(u2, "ABCDEFGH", 8, 0, &uaddr, sizeof uaddr);
+					n = k_esendto(u2, "ABCDEFGH", 8, 0, &uaddr, sizeof uaddr);
 					e = errno;
-					ck(r == 8, "udp sendto setup: r=%ld errno=%d", r, e);
+					ck(n == 8, "udp sendto setup: r=%ld errno=%d", n, e);
 					memset(rbuf, 0, sizeof rbuf);
-					r = k_enrecvmsg(u1, &mh, 0);
-					e = errno;
-					ck(r >= 4 && !memcmp(rbuf, "ABCD", 4)
-					   && mh.msg_flags != 0x5A5A5A5A,
-					   "recvmsg short UDP: r=%ld errno=%d flags=0x%08x (sentinel 0x5a5a5a5a must be gone)",
-					   r, e, mh.msg_flags);
+					if (n > 0) {
+						n = k_enrecvmsg(u1, &mh, 0);
+						e = errno;
+						ck(n >= 4 && !memcmp(rbuf, "ABCD", 4)
+						   && mh.msg_flags != 0x5A5A5A5A,
+						   "recvmsg short UDP: r=%ld errno=%d flags=0x%08x (sentinel 0x5a5a5a5a must be gone)",
+						   n, e, mh.msg_flags);
+					}
 				}
 			}
 		}
@@ -316,9 +318,11 @@ int main(void)
 		mh.msg_iovlen = 1;
 		mh.msg_control = zero;
 		mh.msg_controllen = 0;
-		r = k_esendmsg(cli, &mh, 0);
+		n = k_esendmsg(cli, &mh, 0);
 		e = errno;
-		ck(r == 4, "sendmsg controllen=0: r=%ld errno=%d", r, e);
+		ck(n == 4, "sendmsg controllen=0: r=%ld errno=%d", n, e);
+		if (n <= 0)
+			goto done; /* nothing queued: the receive would block */
 
 		memset(mbuf, 0, sizeof mbuf);
 		iov[0].iov_base = mbuf;
@@ -328,11 +332,11 @@ int main(void)
 		mh.msg_iovlen = 1;
 		mh.msg_control = zero;
 		mh.msg_controllen = 0;
-		r = k_enrecvmsg(acc, &mh, 0);
+		n = k_enrecvmsg(acc, &mh, 0);
 		e = errno;
-		ck(r == 4 && !memcmp(mbuf, "msg!", 4) && mh.msg_controllen == 0,
+		ck(n == 4 && !memcmp(mbuf, "msg!", 4) && mh.msg_controllen == 0,
 		   "recvmsg controllen=0: r=%ld errno=%d data=%.4s controllen=%u",
-		   r, e, mbuf, mh.msg_controllen);
+		   n, e, mbuf, mh.msg_controllen);
 	}
 
 	/* C. _enrecvfrom fromlen cap (Finding 2): a fromlen smaller than the
@@ -344,11 +348,16 @@ int main(void)
 
 		memset(&tiny, 0, sizeof tiny);
 		memset(fbuf, 0, sizeof fbuf);
-		k_esend(cli, "cap!", 4, 0);
-		r = k_enrecvfrom(acc, fbuf, sizeof fbuf, 0, &tiny, &tlen);
+		n = k_esend(cli, "cap!", 4, 0);
 		e = errno;
-		ck(r == 4 && tlen == 4, "_enrecvfrom cap: r=%ld errno=%d len=%u (want 4)",
-		   r, e, tlen);
+		if (n <= 0) {
+			ck(0, "_enrecvfrom cap setup: _esend r=%ld errno=%d", n, e);
+			goto done;
+		}
+		n = k_enrecvfrom(acc, fbuf, sizeof fbuf, 0, &tiny, &tlen);
+		e = errno;
+		ck(n == 4 && tlen == 4, "_enrecvfrom cap: r=%ld errno=%d len=%u (want 4)",
+		   n, e, tlen);
 	}
 
 done:

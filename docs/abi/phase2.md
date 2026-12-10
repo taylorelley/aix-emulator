@@ -421,6 +421,13 @@ When the 32-bit header work lands, re-measure with the M5 tooling
 - **`ip_timestamp`** uses bitfields inside `ipt_clpof`; the spec probes the two
   unions (`ipt_clpof`, `ipt_timestamp`) and `sizeof`/`alignof`, not the
   bitfield members.
+- **`net/route.h` residual `rt_mss` (M7-a final-review ruling).** Musl's
+  `net/route.h` contains `#define rt_mss rt_mtu`. After `structfacts` replaces
+  the Linux `struct rtentry` with the AIX layout, that alias is inert: AIX has
+  no `rt_mtu`, and no consumer uses `rt_mss`. Removing it would require
+  maintaining a whole musl header fork merely to strip one inert macro, unlike
+  the necessary `net/if.h` overlay for the real `ifaddr`/`ifreq` fixes. Leave
+  the harmless residual in musl's header and document it.
 - **Verification (achieved):** `python3 -I tools/abicheck.py
   sysroot/abi/phase2.spec --sysroot build/sysroot --expect sysroot/abi/phase2.facts`
   → `381/381 match`, and `tools/check.sh` → `rc=0` (`abi phase2: 381/381`).

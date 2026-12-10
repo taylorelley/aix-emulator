@@ -54,13 +54,15 @@ tools/mkkit.sh                 # relocatable toolchain -> build/aixkit
 tools/build-libcxx.sh          # libc++/libc++abi/libunwind (static) into the sysroot
 ```
 
-**Build order.** `libc/build.sh` runs before `tools/mkkit.sh` (an M5 finding —
-the kit's sysroot is assembled after the runnable libc is in place). The rest
-of the sequence is dependency-driven: `mksysroot.sh` needs `build/toolchain`;
+**Build order.** The sequence is dependency-driven: `mksysroot.sh` needs
+`build/toolchain`;
 `mkkit.sh` needs `build/toolchain` and `build/sysroot`; `build-libcxx.sh`
 needs `build/sysroot` and `build/aixkit` (and re-runs `mkkit.sh` at the end to
-fold the C++ libraries into the kit). `libc/build.sh` needs the AIX-layout
-headers from `mksysroot.sh` and the musl sources from `import-musl.sh`.
+fold the C++ libraries into the kit). `libc/build.sh` needs `build/toolchain`,
+the AIX-layout headers and `libgcc.a` from `mksysroot.sh`, and the musl sources
+from `import-musl.sh`. It writes only `build/libc` (used by `aixemu` through
+`AIXEMU_LIB`), not `build/sysroot`, so the kit does not depend on it and it can
+run before or after `mkkit.sh`.
 
 For the C++ runtime only, `tools/build-libcxx.sh` is the step that installs
 `libc++.a` / `libc++abi.a` (with `libunwind` merged) into the sysroot; clang's
@@ -165,7 +167,7 @@ code), and commit it in machine-checkable form. See
 | `tests/ports/` | real packages ported and tested on the VM (zlib, Lua, SQLite, OpenSSL, GNU hello) |
 | `tools/` | format tools (ISO, installp, BFF, AIX archives, XCOFF loader sections) and build scripts |
 | `vm/` | the AIX test VM scripts (QEMU `pseries`) |
-| `third_party/musl/` | musl 1.2.6 import (MIT) + committed AIX adaptations |
+| `third_party/musl/` | musl 1.2.6 import (MIT), unmodified; the AIX adaptations live in `sysroot/include-aix/` and `libc/` |
 | `private/` | **git-ignored** reference extracted from IBM media (`tools/mkref.sh`) |
 | `build/` | git-ignored build output |
 

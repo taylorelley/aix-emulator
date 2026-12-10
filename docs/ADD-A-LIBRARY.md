@@ -94,8 +94,11 @@ Two places this shows up:
   int setpenv(char *user, int flags, char **env, char *cmd) { errno = ENOSYS; return -1; }
   ```
 
-  Each stub is marked *(assumed)* in `docs/abi/aixlibc.md` until a VM probe
-  confirms the contract. `build/libc/missing` lists the exports not yet
+  These stubs live in `libc/src/aix/compat.c` (the user-database block also
+  has `setuserdb`, `putuserattr`, `getuserattrs`, `setpcred` and `getpenv`).
+  They are not yet listed in `docs/abi/aixlibc.md`; their return values are
+  *(assumed)* until a VM probe confirms the contract, and a confirmed contract
+  goes into `docs/abi/aixlibc.md`. `build/libc/missing` lists the exports not yet
   provided; the order to close them is chosen by usage against the 67 IBM 64-bit
   binaries in the reference set.
 

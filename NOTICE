@@ -24,8 +24,8 @@ version; the full text is in `third-party-licenses/binutils-COPYING3`.
 The complete corresponding source for the shipped binutils binaries is
 the unmodified GNU binutils 2.47 release together with the aixkit patches
 that `tools/build-binutils.sh` applies to it before building. Both are
-available as follows. This is a written offer to provide the Corresponding
-Source, as required by GPLv3 section 6.
+available as follows; together they are the complete Corresponding Source,
+which this notice makes available as required by GPLv3 section 6.
 
   (a) Upstream source (unmodified GNU release):
 

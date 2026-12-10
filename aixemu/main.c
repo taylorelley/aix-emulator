@@ -26,7 +26,18 @@ static void on_fault(int sig, void *info, void *uc)
 		*(u64 *)((u8 *)info + 16));
 	(void)dar;
 	kernel_report();
-	lsys1(SYS_exit_group, 128 + sig);
+	/* Default action (AIX contract): the process must die BY the signal --
+	 * a waiting parent sees WIFSIGNALED/WTERMSIG=sig -- not exit_group(128+sig)
+	 * (an exit status). Restore SIG_DFL for the host signal and re-raise it.
+	 * The signal is blocked while this handler runs, so the re-raise is
+	 * pending and is delivered when we return; with SIG_DFL restored the
+	 * default action then terminates the process. (If the pending re-raise
+	 * were somehow not delivered, returning also lets the faulting
+	 * instruction re-execute and re-fault, now under SIG_DFL.) We must NOT
+	 * exit_group here -- that would report an exit status, not a signal death. */
+	u64 dfl[4] = {0, 0, 0, 0}; /* sa_handler = SIG_DFL */
+	lsys4(SYS_rt_sigaction, sig, dfl, 0, 8);
+	lsys3(250 /* tgkill */, lsys0(SYS_getpid), lsys0(SYS_gettid), sig);
 }
 
 static void install_fault_handlers(void)

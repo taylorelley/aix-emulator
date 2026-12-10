@@ -176,6 +176,91 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
 `_system_TB_config[0]`) × `Xint` / `Xfrac` (`_system_configuration` +116,
 +120); `CLOCK_MONOTONIC` the same without the offset.
 
+## Public sigaction() wiring (M4)
+
+`sigaction()` (the public API) is served through the `_sigaction` kernel
+call — the same one the probes import directly:
+
+- `libc/src/aix/syscall.c` carries a `SYS_rt_sigaction` case converting
+  musl's `__libc_sigaction` request into the AIX call, and the kernel's
+  oldact readback back into musl's buffer. Before it, the public API was
+  ENOSYS under aixlibc (probe ksigpub: -1/109 on every phase).
+- musl's `struct k_sigaction` (with `SA_RESTORER` defined on this
+  target) is **32 bytes**: `{handler @0, flags @8, restorer @16,
+  mask[2] @24}`; musl copies only the **8 mask bytes** (`_NSIG/8`), and
+  musl's `sigaddset` produces exactly the kernel's AIX bit layout (word
+  s/64, bit (sig−1)%64), so the mask crosses as 8 raw bytes with no bit
+  reordering.
+- Conversion: handler and AIX flag bits pass through; **`SA_RESTORER`
+  (0x04000000) is stripped** — the only Linux-ism musl adds (the AIX
+  kernel call has no restorer slot; the delivery trampoline handles
+  return). Signal numbers are AIX values end to end (staged headers);
+  the kernel validates 1..64 with its a2l mapping.
+- musl keeps **no userland handler table for dispatch** — dispatch is
+  fully kernel-side (its `handler_set` bitmap is posix_spawn bookkeeping
+  only).
+
+## users/groups: built-in AIX-format database (M4)
+
+Under aixemu the open libc must never resolve users/groups from the
+**host's** `/etc/passwd`/`/etc/group` (an AIX guest seeing root's home
+`/root`, shell `/bin/bash`, gid 0 named "root" is looking at Linux
+data). AIX's `getpwnam`/`getpwuid`/`getgrgid` are libc-internal (no
+kernel call — nothing in `libc/unix.imp`), so this is a libc-side
+contract, implemented as a **built-in minimal table** in
+`libc/src/aix/users.c` (no host-file reads, no methods emulation):
+
+- Values (AIX 7.2 VM record): `getpwnam("root")`/`getpwuid(0)` → name
+  `root`, passwd `""` (empty, not "x"), uid 0, gid 0, gecos `""`, dir
+  `/`, shell `/usr/bin/ksh`; `getgrgid(0)` → name **`system`** (AIX gid
+  0; Linux's is "root"), passwd `!`, gid 0, `gr_mem[0]` `root`.
+- Layout: the **open sysroot's 7-field `struct passwd`** (name, passwd,
+  uid, gid, gecos, dir, shell — 48 bytes) and 4-field `struct group`
+  (32 bytes). The VM's raw slot dump reads correctly through these
+  headers on AIX — the interop contract, not AIX's documented 9-field
+  reading with `pw_change`/`pw_class`.
+- Negative lookups → `NULL` with **errno = 3**. Note the oddity,
+  recorded as observed: AIX's errno table (`sysroot/abi/.../errno.h`)
+  numbers `ENOENT` 2 and calls **3 `ESRCH`** — the value AIX's lookups
+  leave is not `ENOENT`. The constant is named `NOENTRY` in the source
+  so the oddity stays visible.
+- Provided set: `getpwnam/getpwuid/getpwnam_r/getpwuid_r`,
+  `getgrnam/getgrgid/getgrnam_r/getgrgid_r`, `getpwent/setpwent/endpwent`,
+  `getgrent/setgrent/endgrent`. The iterators rewind (AIX's `getpwent`
+  reopens after `endpwent`) *(assumed* — the VM did not exercise them*).
+  Iteration exhaustion returns NULL without touching errno (musl's
+  behavior; "no more entries" is not a failed lookup).
+- Mechanism: `libc/build.sh` compiles an explicit source list and links
+  all objects directly (a duplicate definition is a link error), so the
+  six musl passwd/group readers are **dropped** by a build-list entry,
+  not overridden at a path: `passwd/getpwent.c`, `getpw_r.c`, `getpw_a.c`,
+  `getgrent.c`, `getgr_r.c`, `getgr_a.c`. The exported surface is
+  unchanged (exports/missing byte-identical before and after).
+- Side effect verified: the unexplained `socket(1, 80001, 0, ...)`
+  unimplemented-call noise during lookups was musl's `__nscd_query()`
+  (reached from the file-scan miss path) — gone with the built-in path.
+
+### users/groups known gaps (deferred, documented)
+
+- `initgroups`/`getgrouplist` still walk the host's `/etc/group` (musl's
+  code, unchanged; `initgroups` is an AIX export, so reachable). The
+  supplementary-group list AIX gives root (VM: 7 groups 0 2 3 7 8 10 11)
+  is not derivable from the ruled data and `initgroups` ends in a
+  `setgroups` kernel call — deferred rather than guessed; implement over
+  the built-in table when a consumer appears.
+- `getusershell`/`setusershell`/`endusershell` read the host's
+  `/etc/shells` (different API/file; pre-existing) — deferred, same
+  class.
+- The table is minimal by ruling: root + system only. `getpwuid(1)`
+  (daemon on the VM) returns NULL + errno 3 where AIX would return
+  daemon; extending it is a two-line change once there is oracle data.
+- `getgroups` still returns the host's count (kernel-side, `aixemu/
+  fs.c`) — out of the libc scope, observation only.
+- Guest-visible system identity: uname's `nodename`/`gethostname`
+  report `aixemu` (or `$AIXEMU_NODENAME`) — the host hostname never
+  leaks through libc either (`docs/abi/aixemu.md` § System
+  information).
+
 ## Kernel threads (verified on AIX 7.2 TL4 SP2 with probes in tests/aixemu/progs)
 
 - `thread_create(0, 0)` reserves a kernel thread and returns its id.
@@ -384,8 +469,13 @@ as observed.
   mapped entries share one TOC (one module). The +80 entry is confirmed as
   the terminate-modules entry (the `exit`/`__modfini64` path). Walking past
   the valid region dereferences garbage and SIGSEGVs — signal containment
-  is not yet implemented. **Which entries `dlopen`/`load` actually use is
-  NOT yet identified** (M2 work).
+  is not yet implemented. M4 progress (probes kload0/klbc; details and the
+  bounded-dlopen evidence in `docs/abi/aixemu.md` § User-space loader
+  block): **+0 = the runtime load** (data base, idempotent, ENOENT — the
+  `load()` contract above, now working for IBM-libc guests under aixemu)
+  and **+16 = a check/query whose return 0 lets `dlopen` proceed** (the
+  "check/query" reading is an interpretation of the observed cmd=2 only
+  *(assumed)*). The post-load callbacks (+72/+104/+24) remain unidentified.
 
 ## Atomicity: lwarx/stwcx. reservations
 
@@ -440,9 +530,10 @@ Verified on the real VM during the 2026-12-09 session (probes in
 
 Still open:
 
-- kloader-block: signal containment past the valid callback-table region,
-  and identification of which entries `dlopen`/`load` use (M2 work; see
-  § Loader interface).
+- kloader-block: signal containment past the valid callback-table region
+  (the M4 probes kload0/klbc walk it with containment); the remaining
+  callback entries, and the post-load `dlopen` path (+72/+104/+24 —
+  `load()` itself works; see § Loader interface).
 - Storage class of `__n_pthreads`/`__multi_threaded`: our libpthreads
   module exports them as `UA` (the real AIX list carries `RW`); the `UA`
   re-export resolves on the real loader (the VM threads run passed), but

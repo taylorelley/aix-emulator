@@ -51,8 +51,14 @@ cflags=(--target=powerpc64-ibm-aix -std=c99 -nostdinc -ffreestanding -fno-builti
 # Source list: musl's, with files under libc/src overriding the same path,
 # plus libc/src/aix/*.c.
 skip='^(ldso|linux|thread|aio|mq|ipc|sched|malloc/oldmalloc|math|complex|fenv|stat/statx\.c)'
+# Users and groups come from the built-in table in src/aix/users.c, not from
+# musl's file readers: those six are left out, so no libc path opens
+# /etc/passwd or /etc/group (and musl's definitions cannot compete with
+# users.c's -- the link takes an explicit object list, so a duplicate would
+# be a link error, not a precedence rule).
+drop='^passwd/(getpw|getgr)(ent|_a|_r)\.c$'
 mapfile -t files < <(cd "$stage/src" && find . -name '*.c' | sed 's|^\./||' \
-  | grep -v '/.*/' | grep -Ev "$skip" | sort)
+  | grep -v '/.*/' | grep -Ev "$skip|$drop" | sort)
 for f in "${files[@]}"; do
   if [[ -e "$root/libc/src/$f" ]]; then echo "$root/libc/src/$f"; else echo "$stage/src/$f"; fi
 done > "$out/sources"

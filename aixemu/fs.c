@@ -266,20 +266,35 @@ long k_pipe(long fds)
 	return 0;
 }
 
+/* Guest host name (M4 ruling 2): the guest has no AIX host name of its own,
+ * so the Linux host's name must not leak through. Default "aixemu",
+ * overridable via AIXEMU_NODENAME. k_uname and k_gethostname (ext.c) share
+ * this, so the two stay consistent. */
+const char *aixemu_nodename(void)
+{
+	static const char *cached;
+	if (!cached) {
+		const char *e = getenv_host("AIXEMU_NODENAME");
+		cached = e && *e ? e : "aixemu";
+	}
+	return cached;
+}
+
 /* uname(struct utsname *): AIX utsname is 5 x char[32] (sysname, nodename,
- * release, version, machine). Report what AIX 7.2 reports. */
+ * release, version, machine). Report what AIX 7.2 reports; machine is the
+ * VM's 000000000000 (the old 00FA00000000 came from real POWER hardware),
+ * and nodename is the guest policy name -- never the Linux host's. */
 long k_uname(long buf)
 {
-	u8 l[6 * 65];
 	char *b = (char *)buf;
+	const char *node = aixemu_nodename();
+	size_t l = strlen(node);
 	memset(b, 0, 5 * 32);
-	long r = lsys1(SYS_uname, l);
 	memcpy(b, "AIX", 4);
-	if (r >= 0)
-		memcpy(b + 32, l + 65, strlen((char *)l + 65) < 31 ? strlen((char *)l + 65) + 1 : 31);
+	memcpy(b + 32, node, l > 31 ? 31 : l);
 	memcpy(b + 64, "2", 2);
 	memcpy(b + 96, "7", 2);
-	memcpy(b + 128, "00FA00000000", 13);
+	memcpy(b + 128, "000000000000", 13);
 	return 0;
 }
 

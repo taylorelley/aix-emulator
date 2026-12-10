@@ -161,10 +161,23 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
       waitpid, signals (sigaction/sigprocmask/kill/itimer), pipes (socketpair)
 - [x] AIX root overlay (AIXEMU_ROOT): AIX system files such as /usr/ccs/lib/aix.mk
 - [x] IBM ksh93 running pipelines/AIX and Linux commands; IBM make
-- [ ] AIX signal context (ucontext) for handlers that inspect/modify it
+- [x] AIX signal context (ucontext) for handlers that inspect/modify it
+      (M4: real ucontext fill with handler edits copied back, AIX
+      si_code/siginfo, default death by
+      signal, sigaltstack fix, public sigaction, 32 MiB low memory --
+      see the M4 phase note)
 - [ ] load()/dlopen via loader callback 0 (locales, plugins)
-- [ ] _system_configuration contents, read_sysconfig, uname details
+      (M4 partial: cb+0 = the runtime load -- load() works for IBM-libc
+      guests; cb+16 identified as a check whose 0 proceeds. Full dlopen
+      still dies in the unidentified post-load callbacks -- bounded gap,
+      M4 phase note)
+- [x] _system_configuration contents, read_sysconfig, uname details
+      (M4: VM word table, uname policy + AIXEMU_NODENAME, the observed
+      sysconfig/read_sysconfig shapes)
 - [ ] users/groups (getpwnam via AIX methods), sockets
+      (M4 partial: users/groups now a built-in AIX-format database in
+      aixlibc -- no host leakage; initgroups/getgrouplist/getusershell
+      still host-file paths, deferred. Sockets remain open)
 - [ ] threads (libpthreads: thread_create etc.)
 - [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
 - [ ] Static constructors of loaded modules (tests/runtime ctors fails under
@@ -288,3 +301,59 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
   identification (M2); the dispatcher/aixemu-handler socket fixes and the
   runtime `net` test (in flight); the RW-vs-UA storage-class question on
   `__n_pthreads` in real libpthreads.
+
+### Phase note: M4 aixemu gaps (2026-12-09, branch `aixemu-gaps`)
+
+Fact-gathering first (probes ksigctx/ksysinfo/kusers/kload0, committed
+in 4da1b43, run UNCHANGED on the AIX 7.2 VM and under aixemu; the VM
+record is the oracle, contracts the VM cannot settle are *(assumed)*),
+then seven tasks. All contracts landed in `docs/abi/aixemu.md` and
+`docs/abi/aixlibc.md`.
+
+What shipped, per area:
+
+- **Signal delivery (Area 1):** faults now carry a real AIX context —
+  guest `ucontext_t` filled from the fault frame (gpr/iar/lr/msr/cr,
+  offsets per sigcontext.facts), AIX si_codes (SEGV 50 / ILL 30 /
+  TRAP 8), the fault address at siginfo+24 with the si_pid/si_uid slots
+  left clean, and the default action is a real death by signal (the
+  aixemu report line is kept, then SIG_DFL + re-raise — ruling 1).
+  `sigaltstack` ENOMEM root-caused and fixed: AIX `stack_t`
+  (ss_sp@0/ss_size@8/ss_flags@16, 40 B) vs Linux ppc64's field order —
+  conversion at the kernel-call boundary. Public `sigaction()` wired
+  (SYS_rt_sigaction case over the `_sigaction` kernel call; musl's
+  32-byte k_sigaction, 8-byte mask crossing, SA_RESTORER stripped).
+  Readable low memory extended to 0x0–0x2000000 (32 MiB — AIX shows
+  ≥ 16 MiB; collision fallback to the old 128 KB window).
+- **System information (Area 2):** the ~25 nonzero `_system_configuration`
+  words from the VM dump as static defaults (clock words stay computed —
+  Xint/Xfrac 1/1 under qemu's ns mftb; ruling 3), `_system_TB_config[1]`
+  nonzero, uname policy (machine `000000000000`; nodename `aixemu` +
+  `AIXEMU_NODENAME` override; no host-name leak — ruling 2), and the
+  observed `sysconfig`/`read_sysconfig` shapes (AIX errnos).
+- **users/groups (Area 3):** built-in minimal AIX-format database in
+  aixlibc (`libc/src/aix/users.c`; root `/`+`/usr/bin/ksh`, gid 0
+  `system`/`!`, negatives NULL + errno 3 — ruling 4), the six musl
+  passwd/group readers dropped from the build, the unexplained
+  `socket(1, 80001, ...)` noise identified as musl's `__nscd_query` and
+  gone (ruling 7 verified). Anti-leak proven with a poisoned
+  `AIXEMU_ROOT`.
+- **Loader block (Area 4, exploratory — ruling 5):** cb+16 identified by
+  iteration as a check/query (return 0 → proceed), cb+0 implemented as
+  the runtime XCOFF load returning the data base — `load()` now works
+  fully for IBM-libc guests (data base, idempotent, ENOENT; klbc probe).
+  **Bounded gap:** full `dlopen` advances past +16/+0 but dies in the
+  post-load callbacks (+72/+104/+24, a loadquery-style doubling loop
+  ending ENOMEM) — unidentified, hypothesis list in the task report.
+
+Gates: `libc/build.sh` clean; `tools/check.sh` rc=0; tests/aixemu 12 PASS
+(the 7 original + the 5 M4 probes wired in assertion form — kload0 stays
+an unwired observation tool); tests/libc 18 PASS.
+
+Deferred (rulings / final-review triage): sysconf processor counts
+(host-derived, ruling 6); block words +0/+32/+56/+64 fidelity (VM-proven
+not to gate dlopen); initgroups/getgrouplist/getusershell host-file
+paths; signal-fidelity minors (cr-half assumption, SIGFPE si_code
+passthrough, ILL/TRAP si_addr meaning, raise()-delivered SIGTRAP/SIGFPE
+keyed as faults); load_module parse() dies on malformed runtime XCOFF;
+dlopen(nonexistent) ENOSYS vs AIX ENOENT.

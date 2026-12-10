@@ -151,6 +151,9 @@ int main(void)
 	char sbuf[64];
 	size_t sn = __xstrftime(loc, sbuf, sizeof sbuf, "%Y-%m-%d %H:%M:%S", &t);
 	chk(sn == 19 && !strcmp(sbuf, "1970-01-02 03:04:05"), "__xstrftime");
+	sn = __xstrftime(loc, sbuf, sizeof sbuf, "%sD %sT", &t);
+	chk(sn == 14 && !strcmp(sbuf, "01/02/70 03:04"),
+	    "__xstrftime reaches the AIX %sD/%sT wrapper (C locale)");
 
 	/* ---- multibyte round-trip through an mbstate_t ---- */
 	mbstate_t st = {0};

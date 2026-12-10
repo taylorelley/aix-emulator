@@ -152,5 +152,9 @@ size_t __xwcrtomb(__xlocale_ptr l, char *s, wchar_t wc, mbstate_t *st)
 { (void)l; return wcrtomb(s, wc, st); }
 int __xwcscoll(__xlocale_ptr l, const wchar_t *a, const wchar_t *b)
 { (void)l; return wcscoll(a, b); }
+/* The forced rename.h maps strftime to musl's __m_strftime; undo it so
+ * the call reaches the AIX wrapper (locale.c). */
+#undef strftime
+size_t strftime(char *restrict, size_t, const char *restrict, const struct tm *restrict);
 size_t __xstrftime(__xlocale_ptr l, char *s, size_t n, const char *f, const struct tm *tm)
 { (void)l; return strftime(s, n, f, tm); }

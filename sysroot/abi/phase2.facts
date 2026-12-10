@@ -1,0 +1,426 @@
+# phase2.facts - the Phase-2 struct layouts (M7 measurement pass).
+# Measured from the AIX 7.2 TL4 SP2 reference headers (private/sysroot, the
+# VM's /usr/include) with:  python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
+#     --sysroot private/sysroot --expect sysroot/abi/phase2.facts
+# These values are AIX truth: the spec PASSES against private/sysroot and FAILS
+# against the current open headers (build/sysroot) until Tasks 2/3 fix them.
+# Only numbers leave the compiler; no header text is copied (docs/PROVENANCE.md).
+# Each struct block below notes the open-header delta (the fix target); the full
+# field-by-field table is in docs/abi/phase2.md.
+
+# --- struct acct ---
+#   delta: open=64B Linux acct (ac_flag/uid/gid/tty/btime/utime..rw/minflt/majflt/swaps/exitcode/comm/pad); AIX=96B adds ac_stat/ac_version/ac_len, widens uid/gid/tty/btime to 4/4/4/8, adds ac_tty64/ac_wlmkey/ac_ctime/ac_ckey/reserved[5]
+sizeof struct acct = 96
+alignof struct acct = 8
+offsetof struct acct ac_flag = 0
+value sizeof(((struct acct *)0)->ac_flag) = 1
+offsetof struct acct ac_stat = 1
+value sizeof(((struct acct *)0)->ac_stat) = 1
+offsetof struct acct ac_version = 2
+value sizeof(((struct acct *)0)->ac_version) = 1
+offsetof struct acct ac_len = 3
+value sizeof(((struct acct *)0)->ac_len) = 1
+offsetof struct acct ac_uid = 4
+value sizeof(((struct acct *)0)->ac_uid) = 4
+offsetof struct acct ac_gid = 8
+value sizeof(((struct acct *)0)->ac_gid) = 4
+offsetof struct acct ac_tty = 12
+value sizeof(((struct acct *)0)->ac_tty) = 4
+offsetof struct acct ac_tty64 = 16
+value sizeof(((struct acct *)0)->ac_tty64) = 8
+offsetof struct acct ac_wlmkey = 24
+value sizeof(((struct acct *)0)->ac_wlmkey) = 8
+offsetof struct acct ac_btime = 32
+value sizeof(((struct acct *)0)->ac_btime) = 8
+offsetof struct acct ac_utime = 40
+value sizeof(((struct acct *)0)->ac_utime) = 2
+offsetof struct acct ac_stime = 42
+value sizeof(((struct acct *)0)->ac_stime) = 2
+offsetof struct acct ac_etime = 44
+value sizeof(((struct acct *)0)->ac_etime) = 2
+offsetof struct acct ac_mem = 46
+value sizeof(((struct acct *)0)->ac_mem) = 2
+offsetof struct acct ac_io = 48
+value sizeof(((struct acct *)0)->ac_io) = 2
+offsetof struct acct ac_rw = 50
+value sizeof(((struct acct *)0)->ac_rw) = 2
+offsetof struct acct ac_comm = 52
+value sizeof(((struct acct *)0)->ac_comm) = 12
+offsetof struct acct ac_ctime = 64
+value sizeof(((struct acct *)0)->ac_ctime) = 8
+offsetof struct acct ac_ckey = 72
+value sizeof(((struct acct *)0)->ac_ckey) = 4
+offsetof struct acct reserved = 76
+value sizeof(((struct acct *)0)->reserved) = 20
+
+# --- struct aiocb ---
+#   delta: open=136B musl aiocb (aio_fildes/lio_opcode/reqprio/buf/nbytes/sigevent/__td/__lock/__err/__ret/offset/__next/__prev/__dummy4); AIX=128B POSIX order (lio_opcode/fildes/word1/offset/buf/return/errno/nbytes/reqprio/sigevent/word2/fp/handle/reserved[2]/sigev_tid)
+sizeof struct aiocb = 128
+alignof struct aiocb = 8
+offsetof struct aiocb aio_lio_opcode = 0
+value sizeof(((struct aiocb *)0)->aio_lio_opcode) = 4
+offsetof struct aiocb aio_fildes = 4
+value sizeof(((struct aiocb *)0)->aio_fildes) = 4
+offsetof struct aiocb aio_word1 = 8
+value sizeof(((struct aiocb *)0)->aio_word1) = 4
+offsetof struct aiocb aio_offset = 16
+value sizeof(((struct aiocb *)0)->aio_offset) = 8
+offsetof struct aiocb aio_buf = 24
+value sizeof(((struct aiocb *)0)->aio_buf) = 8
+offsetof struct aiocb aio_return = 32
+value sizeof(((struct aiocb *)0)->aio_return) = 8
+offsetof struct aiocb aio_errno = 40
+value sizeof(((struct aiocb *)0)->aio_errno) = 4
+offsetof struct aiocb aio_nbytes = 48
+value sizeof(((struct aiocb *)0)->aio_nbytes) = 8
+offsetof struct aiocb aio_reqprio = 56
+value sizeof(((struct aiocb *)0)->aio_reqprio) = 4
+offsetof struct aiocb aio_sigevent = 64
+value sizeof(((struct aiocb *)0)->aio_sigevent) = 32
+offsetof struct aiocb aio_word2 = 96
+value sizeof(((struct aiocb *)0)->aio_word2) = 4
+offsetof struct aiocb aio_fp = 100
+value sizeof(((struct aiocb *)0)->aio_fp) = 4
+offsetof struct aiocb aio_handle = 104
+value sizeof(((struct aiocb *)0)->aio_handle) = 8
+offsetof struct aiocb aio_reserved = 112
+value sizeof(((struct aiocb *)0)->aio_reserved) = 8
+offsetof struct aiocb aio_sigev_tid = 120
+value sizeof(((struct aiocb *)0)->aio_sigev_tid) = 8
+
+# --- struct ar_hdr ---
+#   delta: open=60B GNU ar (ar_name/date/uid/gid/mode/size/fmag); AIX=90B AIA format (ar_size/nxtmem/prvmem/date/uid/gid/mode 12B each, ar_namlen, _ar_name)
+sizeof struct ar_hdr = 90
+alignof struct ar_hdr = 1
+offsetof struct ar_hdr ar_size = 0
+value sizeof(((struct ar_hdr *)0)->ar_size) = 12
+offsetof struct ar_hdr ar_nxtmem = 12
+value sizeof(((struct ar_hdr *)0)->ar_nxtmem) = 12
+offsetof struct ar_hdr ar_prvmem = 24
+value sizeof(((struct ar_hdr *)0)->ar_prvmem) = 12
+offsetof struct ar_hdr ar_date = 36
+value sizeof(((struct ar_hdr *)0)->ar_date) = 12
+offsetof struct ar_hdr ar_uid = 48
+value sizeof(((struct ar_hdr *)0)->ar_uid) = 12
+offsetof struct ar_hdr ar_gid = 60
+value sizeof(((struct ar_hdr *)0)->ar_gid) = 12
+offsetof struct ar_hdr ar_mode = 72
+value sizeof(((struct ar_hdr *)0)->ar_mode) = 12
+offsetof struct ar_hdr ar_namlen = 84
+value sizeof(((struct ar_hdr *)0)->ar_namlen) = 4
+offsetof struct ar_hdr _ar_name = 88
+value sizeof(((struct ar_hdr *)0)->_ar_name) = 2
+
+# --- struct ip_timestamp ---
+#   delta: open=40B musl; AIX=16B (ipt_clpof bitfield union + ipt_timestamp union), alignof 8
+sizeof struct ip_timestamp = 16
+alignof struct ip_timestamp = 8
+offsetof struct ip_timestamp ipt_clpof = 0
+value sizeof(((struct ip_timestamp *)0)->ipt_clpof) = 8
+offsetof struct ip_timestamp ipt_timestamp = 8
+value sizeof(((struct ip_timestamp *)0)->ipt_timestamp) = 8
+value sizeof(((struct ip_timestamp *)0)->ipt_timestamp.ipt_ta) = 8
+value sizeof(((struct ip_timestamp *)0)->ipt_timestamp.ipt_ta[0]) = 8
+value sizeof(((struct ip_timestamp *)0)->ipt_timestamp.ipt_ta[0].ipt_addr) = 4
+
+# --- struct __res_state ---
+#   delta: open=568B musl (..ipv6_unavail/_vcsock/_u); AIX=880B (adds olddefdname[256], _sock, _ext, netcd_ttl, netcd_key; wider sort_list/defdname)
+sizeof struct __res_state = 880
+alignof struct __res_state = 8
+offsetof struct __res_state retrans = 0
+value sizeof(((struct __res_state *)0)->retrans) = 4
+offsetof struct __res_state retry = 4
+value sizeof(((struct __res_state *)0)->retry) = 4
+offsetof struct __res_state options = 8
+value sizeof(((struct __res_state *)0)->options) = 4
+offsetof struct __res_state nscount = 12
+value sizeof(((struct __res_state *)0)->nscount) = 4
+offsetof struct __res_state nsaddr_list = 16
+value sizeof(((struct __res_state *)0)->nsaddr_list) = 48
+offsetof struct __res_state id = 64
+value sizeof(((struct __res_state *)0)->id) = 2
+offsetof struct __res_state olddefdname = 66
+value sizeof(((struct __res_state *)0)->olddefdname) = 256
+offsetof struct __res_state dnsrch = 328
+value sizeof(((struct __res_state *)0)->dnsrch) = 56
+offsetof struct __res_state pfcode = 384
+value sizeof(((struct __res_state *)0)->pfcode) = 4
+offsetof struct __res_state unused = 389
+value sizeof(((struct __res_state *)0)->unused) = 3
+offsetof struct __res_state sort_list = 392
+value sizeof(((struct __res_state *)0)->sort_list) = 80
+offsetof struct __res_state sizeof_defdname = 472
+value sizeof(((struct __res_state *)0)->sizeof_defdname) = 4
+offsetof struct __res_state defdname = 476
+value sizeof(((struct __res_state *)0)->defdname) = 256
+offsetof struct __res_state qhook = 736
+value sizeof(((struct __res_state *)0)->qhook) = 8
+offsetof struct __res_state rhook = 744
+value sizeof(((struct __res_state *)0)->rhook) = 8
+offsetof struct __res_state res_h_errno = 752
+value sizeof(((struct __res_state *)0)->res_h_errno) = 4
+offsetof struct __res_state _sock = 756
+value sizeof(((struct __res_state *)0)->_sock) = 4
+offsetof struct __res_state _flags = 760
+value sizeof(((struct __res_state *)0)->_flags) = 4
+offsetof struct __res_state _ext = 764
+value sizeof(((struct __res_state *)0)->_ext) = 104
+offsetof struct __res_state netcd_ttl = 868
+value sizeof(((struct __res_state *)0)->netcd_ttl) = 4
+offsetof struct __res_state netcd_key = 872
+value sizeof(((struct __res_state *)0)->netcd_key) = 8
+
+# --- struct seminfo ---
+#   delta: open=40B (10 ints: semmap/semmni/semmns/semmnu/semmsl/semopm/semume/semusz/semvmx/semaem); AIX=28B (7 ints: semmni/semmsl/semopm/semume/semusz/semvmx/semaem - no semmap/semmns/semmnu)
+sizeof struct seminfo = 28
+alignof struct seminfo = 4
+offsetof struct seminfo semmni = 0
+value sizeof(((struct seminfo *)0)->semmni) = 4
+offsetof struct seminfo semmsl = 4
+value sizeof(((struct seminfo *)0)->semmsl) = 4
+offsetof struct seminfo semopm = 8
+value sizeof(((struct seminfo *)0)->semopm) = 4
+offsetof struct seminfo semume = 12
+value sizeof(((struct seminfo *)0)->semume) = 4
+offsetof struct seminfo semusz = 16
+value sizeof(((struct seminfo *)0)->semusz) = 4
+offsetof struct seminfo semvmx = 20
+value sizeof(((struct seminfo *)0)->semvmx) = 4
+offsetof struct seminfo semaem = 24
+value sizeof(((struct seminfo *)0)->semaem) = 4
+
+# --- struct statfs ---
+#   delta: open=120B (f_fsid=8 fsid_t + f_namelen/f_frsize/f_flags/f_spare); AIX=176B (f_fsid=16 fsid64_t, adds f_version/f_vfstype/f_fsize/f_vfsnumber/f_vfsoff/f_vfslen/f_vfsvers/f_fname[32]/f_fpack[32]/f_name_max)
+sizeof struct statfs = 176
+alignof struct statfs = 8
+offsetof struct statfs f_version = 0
+value sizeof(((struct statfs *)0)->f_version) = 4
+offsetof struct statfs f_type = 4
+value sizeof(((struct statfs *)0)->f_type) = 4
+offsetof struct statfs f_bsize = 8
+value sizeof(((struct statfs *)0)->f_bsize) = 8
+offsetof struct statfs f_blocks = 16
+value sizeof(((struct statfs *)0)->f_blocks) = 8
+offsetof struct statfs f_bfree = 24
+value sizeof(((struct statfs *)0)->f_bfree) = 8
+offsetof struct statfs f_bavail = 32
+value sizeof(((struct statfs *)0)->f_bavail) = 8
+offsetof struct statfs f_files = 40
+value sizeof(((struct statfs *)0)->f_files) = 8
+offsetof struct statfs f_ffree = 48
+value sizeof(((struct statfs *)0)->f_ffree) = 8
+offsetof struct statfs f_fsid = 56
+value sizeof(((struct statfs *)0)->f_fsid) = 16
+offsetof struct statfs f_vfstype = 72
+value sizeof(((struct statfs *)0)->f_vfstype) = 4
+offsetof struct statfs f_fsize = 80
+value sizeof(((struct statfs *)0)->f_fsize) = 8
+offsetof struct statfs f_vfsnumber = 88
+value sizeof(((struct statfs *)0)->f_vfsnumber) = 4
+offsetof struct statfs f_vfsoff = 92
+value sizeof(((struct statfs *)0)->f_vfsoff) = 4
+offsetof struct statfs f_vfslen = 96
+value sizeof(((struct statfs *)0)->f_vfslen) = 4
+offsetof struct statfs f_vfsvers = 100
+value sizeof(((struct statfs *)0)->f_vfsvers) = 4
+offsetof struct statfs f_fname = 104
+value sizeof(((struct statfs *)0)->f_fname) = 32
+offsetof struct statfs f_fpack = 136
+value sizeof(((struct statfs *)0)->f_fpack) = 32
+offsetof struct statfs f_name_max = 168
+value sizeof(((struct statfs *)0)->f_name_max) = 4
+
+# --- struct sysinfo ---
+#   delta: open=368B Linux sysinfo (uptime/loads/totalram../mem_unit/__reserved); AIX=344B (cpu[4]+bread..mdmint counters, struct ttystat ttystat, msg/sema/ksched..traps)
+sizeof struct sysinfo = 344
+alignof struct sysinfo = 8
+offsetof struct sysinfo cpu = 0
+value sizeof(((struct sysinfo *)0)->cpu) = 32
+offsetof struct sysinfo bread = 32
+value sizeof(((struct sysinfo *)0)->bread) = 8
+offsetof struct sysinfo bwrite = 40
+value sizeof(((struct sysinfo *)0)->bwrite) = 8
+offsetof struct sysinfo lread = 48
+value sizeof(((struct sysinfo *)0)->lread) = 8
+offsetof struct sysinfo lwrite = 56
+value sizeof(((struct sysinfo *)0)->lwrite) = 8
+offsetof struct sysinfo phread = 64
+value sizeof(((struct sysinfo *)0)->phread) = 8
+offsetof struct sysinfo phwrite = 72
+value sizeof(((struct sysinfo *)0)->phwrite) = 8
+offsetof struct sysinfo pswitch = 80
+value sizeof(((struct sysinfo *)0)->pswitch) = 8
+offsetof struct sysinfo syscall = 88
+value sizeof(((struct sysinfo *)0)->syscall) = 8
+offsetof struct sysinfo sysread = 96
+value sizeof(((struct sysinfo *)0)->sysread) = 8
+offsetof struct sysinfo syswrite = 104
+value sizeof(((struct sysinfo *)0)->syswrite) = 8
+offsetof struct sysinfo sysfork = 112
+value sizeof(((struct sysinfo *)0)->sysfork) = 8
+offsetof struct sysinfo sysexec = 120
+value sizeof(((struct sysinfo *)0)->sysexec) = 8
+offsetof struct sysinfo runque = 128
+value sizeof(((struct sysinfo *)0)->runque) = 8
+offsetof struct sysinfo runocc = 136
+value sizeof(((struct sysinfo *)0)->runocc) = 8
+offsetof struct sysinfo swpque = 144
+value sizeof(((struct sysinfo *)0)->swpque) = 8
+offsetof struct sysinfo swpocc = 152
+value sizeof(((struct sysinfo *)0)->swpocc) = 8
+offsetof struct sysinfo iget = 160
+value sizeof(((struct sysinfo *)0)->iget) = 8
+offsetof struct sysinfo namei = 168
+value sizeof(((struct sysinfo *)0)->namei) = 8
+offsetof struct sysinfo dirblk = 176
+value sizeof(((struct sysinfo *)0)->dirblk) = 8
+offsetof struct sysinfo readch = 184
+value sizeof(((struct sysinfo *)0)->readch) = 8
+offsetof struct sysinfo writech = 192
+value sizeof(((struct sysinfo *)0)->writech) = 8
+offsetof struct sysinfo rcvint = 200
+value sizeof(((struct sysinfo *)0)->rcvint) = 8
+offsetof struct sysinfo xmtint = 208
+value sizeof(((struct sysinfo *)0)->xmtint) = 8
+offsetof struct sysinfo mdmint = 216
+value sizeof(((struct sysinfo *)0)->mdmint) = 8
+offsetof struct sysinfo ttystat = 224
+value sizeof(((struct sysinfo *)0)->ttystat) = 24
+offsetof struct sysinfo msg = 248
+value sizeof(((struct sysinfo *)0)->msg) = 8
+offsetof struct sysinfo sema = 256
+value sizeof(((struct sysinfo *)0)->sema) = 8
+offsetof struct sysinfo ksched = 264
+value sizeof(((struct sysinfo *)0)->ksched) = 8
+offsetof struct sysinfo koverf = 272
+value sizeof(((struct sysinfo *)0)->koverf) = 8
+offsetof struct sysinfo kexit = 280
+value sizeof(((struct sysinfo *)0)->kexit) = 8
+offsetof struct sysinfo rbread = 288
+value sizeof(((struct sysinfo *)0)->rbread) = 8
+offsetof struct sysinfo rcread = 296
+value sizeof(((struct sysinfo *)0)->rcread) = 8
+offsetof struct sysinfo rbwrt = 304
+value sizeof(((struct sysinfo *)0)->rbwrt) = 8
+offsetof struct sysinfo rcwrt = 312
+value sizeof(((struct sysinfo *)0)->rcwrt) = 8
+offsetof struct sysinfo devintrs = 320
+value sizeof(((struct sysinfo *)0)->devintrs) = 8
+offsetof struct sysinfo softintrs = 328
+value sizeof(((struct sysinfo *)0)->softintrs) = 8
+offsetof struct sysinfo traps = 336
+value sizeof(((struct sysinfo *)0)->traps) = 8
+
+# --- struct ifaddr ---
+#   delta: open=48B musl (ifa_addr/ifa_ifu/ifa_ifp/ifa_next); AIX=96B (ifa_addr/dstaddr/netmask/ifp/next/rtrequest/rt + ifa_flags/refcnt/origin + ifa_created/ifa_lastupdate timeval)
+sizeof struct ifaddr = 96
+alignof struct ifaddr = 8
+offsetof struct ifaddr ifa_addr = 0
+value sizeof(((struct ifaddr *)0)->ifa_addr) = 8
+offsetof struct ifaddr ifa_dstaddr = 8
+value sizeof(((struct ifaddr *)0)->ifa_dstaddr) = 8
+offsetof struct ifaddr ifa_netmask = 16
+value sizeof(((struct ifaddr *)0)->ifa_netmask) = 8
+offsetof struct ifaddr ifa_ifp = 24
+value sizeof(((struct ifaddr *)0)->ifa_ifp) = 8
+offsetof struct ifaddr ifa_next = 32
+value sizeof(((struct ifaddr *)0)->ifa_next) = 8
+offsetof struct ifaddr ifa_rtrequest = 40
+value sizeof(((struct ifaddr *)0)->ifa_rtrequest) = 8
+offsetof struct ifaddr ifa_rt = 48
+value sizeof(((struct ifaddr *)0)->ifa_rt) = 8
+offsetof struct ifaddr ifa_flags = 56
+value sizeof(((struct ifaddr *)0)->ifa_flags) = 2
+offsetof struct ifaddr ifa_refcnt = 58
+value sizeof(((struct ifaddr *)0)->ifa_refcnt) = 2
+offsetof struct ifaddr ifa_origin = 60
+value sizeof(((struct ifaddr *)0)->ifa_origin) = 2
+offsetof struct ifaddr ifa_created = 64
+value sizeof(((struct ifaddr *)0)->ifa_created) = 16
+offsetof struct ifaddr ifa_lastupdate = 80
+value sizeof(((struct ifaddr *)0)->ifa_lastupdate) = 16
+
+# --- struct ifreq ---
+#   delta: open=40B musl (ifr_ifrn union + ifr_ifru); AIX=32B (ifr_name[16] + ifr_ifru union 16B)
+sizeof struct ifreq = 32
+alignof struct ifreq = 8
+offsetof struct ifreq ifr_name = 0
+value sizeof(((struct ifreq *)0)->ifr_name) = 16
+offsetof struct ifreq ifr_ifru = 16
+value sizeof(((struct ifreq *)0)->ifr_ifru) = 16
+
+# --- struct arpreq ---
+#   delta: open=68B musl (arp_pa/arp_ha/arp_flags/arp_netmask/arp_dev); AIX=76B (arp_pa/arp_ha/arp_flags/at_length + union ifd ifd + ifType)
+sizeof struct arpreq = 76
+alignof struct arpreq = 4
+offsetof struct arpreq arp_pa = 0
+value sizeof(((struct arpreq *)0)->arp_pa) = 16
+offsetof struct arpreq arp_ha = 16
+value sizeof(((struct arpreq *)0)->arp_ha) = 16
+offsetof struct arpreq arp_flags = 32
+value sizeof(((struct arpreq *)0)->arp_flags) = 4
+offsetof struct arpreq at_length = 36
+value sizeof(((struct arpreq *)0)->at_length) = 2
+offsetof struct arpreq ifd = 38
+value sizeof(((struct arpreq *)0)->ifd) = 34
+offsetof struct arpreq ifType = 72
+value sizeof(((struct arpreq *)0)->ifType) = 4
+
+# --- struct rtentry ---
+#   delta: open=120B Linux rtentry (rt_pad1/rt_dst/rt_gateway/rt_genmask/rt_flags/..rt_irtt); AIX=336B radix-node based (rt_nodes[2]/rt_gateway/..rt_preference, 27 fields)
+sizeof struct rtentry = 336
+alignof struct rtentry = 8
+offsetof struct rtentry rt_nodes = 0
+value sizeof(((struct rtentry *)0)->rt_nodes) = 96
+offsetof struct rtentry rt_gateway = 96
+value sizeof(((struct rtentry *)0)->rt_gateway) = 8
+offsetof struct rtentry rt_redisctime = 104
+value sizeof(((struct rtentry *)0)->rt_redisctime) = 2
+offsetof struct rtentry rt_refcnt = 106
+value sizeof(((struct rtentry *)0)->rt_refcnt) = 2
+offsetof struct rtentry rt_flags = 112
+value sizeof(((struct rtentry *)0)->rt_flags) = 8
+offsetof struct rtentry rt_ifp = 120
+value sizeof(((struct rtentry *)0)->rt_ifp) = 8
+offsetof struct rtentry rt_ifa = 128
+value sizeof(((struct rtentry *)0)->rt_ifa) = 8
+offsetof struct rtentry rt_genmask = 136
+value sizeof(((struct rtentry *)0)->rt_genmask) = 8
+offsetof struct rtentry rt_llinfo = 144
+value sizeof(((struct rtentry *)0)->rt_llinfo) = 8
+offsetof struct rtentry rt_rmx = 152
+value sizeof(((struct rtentry *)0)->rt_rmx) = 40
+offsetof struct rtentry rt_gwroute = 192
+value sizeof(((struct rtentry *)0)->rt_gwroute) = 8
+offsetof struct rtentry rt_idle = 200
+value sizeof(((struct rtentry *)0)->rt_idle) = 2
+offsetof struct rtentry ipRouteAge = 204
+value sizeof(((struct rtentry *)0)->ipRouteAge) = 4
+offsetof struct rtentry rt_proto = 208
+value sizeof(((struct rtentry *)0)->rt_proto) = 8
+offsetof struct rtentry rt_gidlist = 216
+value sizeof(((struct rtentry *)0)->rt_gidlist) = 8
+offsetof struct rtentry rt_lock = 224
+value sizeof(((struct rtentry *)0)->rt_lock) = 8
+offsetof struct rtentry rt_intr = 232
+value sizeof(((struct rtentry *)0)->rt_intr) = 4
+offsetof struct rtentry rt_duplist = 240
+value sizeof(((struct rtentry *)0)->rt_duplist) = 8
+offsetof struct rtentry policyinfo = 248
+value sizeof(((struct rtentry *)0)->policyinfo) = 8
+offsetof struct rtentry rt_timer = 256
+value sizeof(((struct rtentry *)0)->rt_timer) = 4
+offsetof struct rtentry rt_cost_config = 260
+value sizeof(((struct rtentry *)0)->rt_cost_config) = 4
+offsetof struct rtentry rt_pmtuisr = 264
+value sizeof(((struct rtentry *)0)->rt_pmtuisr) = 32
+offsetof struct rtentry rt_ip6expireisr = 296
+value sizeof(((struct rtentry *)0)->rt_ip6expireisr) = 16
+offsetof struct rtentry rt_ip6sleepword = 312
+value sizeof(((struct rtentry *)0)->rt_ip6sleepword) = 8
+offsetof struct rtentry rt_weight = 320
+value sizeof(((struct rtentry *)0)->rt_weight) = 4
+offsetof struct rtentry rt_kcid = 324
+value sizeof(((struct rtentry *)0)->rt_kcid) = 2
+offsetof struct rtentry rt_preference = 328
+value sizeof(((struct rtentry *)0)->rt_preference) = 4

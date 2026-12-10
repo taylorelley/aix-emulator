@@ -31,39 +31,72 @@ struct kimpl {
 #define SYS_sendmsg_ 341
 #define SYS_recvmsg_ 342
 
+/* Linux errno values returned through kret() (asm-generic/errno*.h; powerpc
+ * only differs for EDEADLOCK). kret maps them to AIX: EFAULT 14, EINVAL 22,
+ * ENAMETOOLONG 86, ENOPROTOOPT 61 (macros.facts). */
+#define LNX_EFAULT 14
+#define LNX_EINVAL 22
+#define LNX_ENAMETOOLONG 36
+#define LNX_ENOPROTOOPT 92
+
 /* ---- sockaddr conversion ----
  * AIX sockaddr is {u8 sa_len, u8 sa_family, ...}; Linux is {u16 sa_family
  * (big-endian), ...}. Every family is < 256 on both, so the Linux family
  * word is the sa_family byte in the low half; the value itself differs for
  * AF_INET6 (AIX 24, Linux 10; macros.facts) and is translated both ways.
  * AF_UNSPEC/AF_UNIX/AF_INET (0/1/2) are equal; other families pass through.
- * Input: the caller's buffer is not modified — the address is converted
+ * Input: the caller's buffer is not modified; the address is converted
  * into a stack copy with the sa_len byte zeroed. Output: Linux writes the
  * family word; the AIX sa_len byte is restored to the actual length (BSD
  * convention, verified on AIX: accept1/ngetsockname fill len=16 in/out). */
-#define SA_MAX 128 /* Linux sockaddr_storage; the only larger AIX sockaddr is
-		    * sockaddr_un (1025), capped below for AF_UNIX */
+#define SA_MAX 128 /* Linux sockaddr_storage: holds every non-AF_UNIX address */
+/* The largest AIX sockaddr is sockaddr_storage: 1288 bytes (sysroot
+ * structs/sockaddr_storage.h: 2 + 6 + long + 1265, 8-aligned). A longer
+ * addrlen fails EINVAL *(assumed)*. sockaddr_un is 1025 (sun_path 1023). */
+#define SA_AIX_MAX 1288
+#define SUN_PATH_LIN 108 /* Linux sun_path (linux/un.h) */
 
 static long af_lin(long af) { return af == 24 ? 10 : af; } /* AF_INET6 */
 static long af_aix(long af) { return af == 10 ? 24 : af; }
 
-static void *sa_in(u8 *dst, const void *src, unsigned len, unsigned *out_len)
+/* Converts an input address into dst; returns 0 or a negative Linux errno. */
+static long sa_in(u8 *dst, const void *src, unsigned len, unsigned *out_len)
 {
+	*out_len = 0;
+	if (len == 0)
+		return 0; /* the kernel decides (EINVAL for bind/connect) */
+	if (!src)
+		return -LNX_EFAULT;
+	if (len > SA_AIX_MAX)
+		return -LNX_EINVAL;
+	const u8 *s = src;
 	unsigned n = len < SA_MAX ? len : SA_MAX;
-	/* Linux sockaddr_un is 110 bytes and bind() rejects a larger addrlen
-	 * for AF_UNIX (measured: EINVAL); an AIX sockaddr_un is 1025. */
-	if (n > 110 && len > 1 && ((const u8 *)src)[1] == 1 /* AF_UNIX */)
-		n = 110;
-	memcpy(dst, src, n);
+	/* An AIX sockaddr_un path may be up to 1023 bytes; Linux takes 108
+	 * (and rejects an addrlen over 110 with EINVAL, measured). A path that
+	 * does not fit fails ENAMETOOLONG *(assumed)* rather than binding a
+	 * truncated name. */
+	if (len > 2 + SUN_PATH_LIN && s[1] == 1 /* AF_UNIX */) {
+		unsigned pl = 0;
+		while (2 + pl < len && s[2 + pl])
+			pl++;
+		if (pl > SUN_PATH_LIN)
+			return -LNX_ENAMETOOLONG;
+		n = 2 + SUN_PATH_LIN;
+	}
+	memcpy(dst, s, n);
 	dst[0] = 0;
 	if (n > 1)
 		dst[1] = (u8)af_lin(dst[1]);
 	*out_len = n;
-	return dst;
+	return 0;
 }
 
 /* cap is the caller's buffer size, len the address length the kernel
- * reported (it copies min(cap, len) bytes). Nothing is written past cap. */
+ * reported (it copies min(cap, len) bytes). Nothing is written past cap.
+ * accept1/ngetsockname/ngetpeername/_enrecvmsg then report len, the full
+ * address length, even when cap was smaller (Linux semantics; AIX recorded
+ * only for a full-size buffer, so *(assumed)*). _enrecvfrom follows the
+ * recorded AIX rule instead (see there). */
 static void sa_out(void *sa, unsigned cap, unsigned len)
 {
 	unsigned n = len < cap ? len : cap;
@@ -83,8 +116,10 @@ long k_bind(long fd, long addr, long len)
 {
 	u8 lbuf[SA_MAX];
 	unsigned ll;
-	void *la = sa_in(lbuf, (const void *)addr, (unsigned)len, &ll);
-	return kret(lsys3(SYS_bind_, fd, (long)la, (long)ll));
+	long e = sa_in(lbuf, (const void *)addr, (unsigned)len, &ll);
+	if (e < 0)
+		return kret(e);
+	return kret(lsys3(SYS_bind_, fd, (long)lbuf, (long)ll));
 }
 
 long k_listen(long fd, long backlog)
@@ -96,8 +131,10 @@ long k_connext(long fd, long addr, long len)
 {
 	u8 lbuf[SA_MAX];
 	unsigned ll;
-	void *la = sa_in(lbuf, (const void *)addr, (unsigned)len, &ll);
-	return kret(lsys3(SYS_connect_, fd, (long)la, (long)ll));
+	long e = sa_in(lbuf, (const void *)addr, (unsigned)len, &ll);
+	if (e < 0)
+		return kret(e);
+	return kret(lsys3(SYS_connect_, fd, (long)lbuf, (long)ll));
 }
 
 /* accept1(fd, addr, len): len is in/out (the buffer size, then the actual
@@ -141,8 +178,10 @@ long k_ngetpeername(long fd, long addr, long lenp)
 /* ---- data transfer ----
  * MSG_* values (AIX from macros.facts, Linux from musl sys/socket.h):
  * OOB/PEEK/DONTROUTE (1/2/4) are equal; the others differ and are
- * translated. Unlisted AIX bits pass through unchanged on input; on output
- * (recvmsg msg_flags) only the listed Linux bits are reported. */
+ * translated. Unlisted AIX input bits are dropped: passing them through
+ * would turn on unrelated Linux flags (0x800 is MSG_CONFIRM, 0x8000
+ * MSG_MORE). On output (recvmsg msg_flags) only the listed Linux bits are
+ * reported. */
 static const u32 msg_map[][2] = { /* AIX, Linux */
 	{1, 0x1},       /* MSG_OOB */
 	{2, 0x2},       /* MSG_PEEK */
@@ -158,9 +197,7 @@ static const u32 msg_map[][2] = { /* AIX, Linux */
 
 static long mflags(long f)
 {
-	long out = f;
-	for (size_t i = 0; i < NMSG; i++)
-		out &= ~(long)msg_map[i][0];
+	long out = 0;
 	for (size_t i = 0; i < NMSG; i++)
 		if (f & msg_map[i][0])
 			out |= msg_map[i][1];
@@ -190,18 +227,24 @@ long k__esendto(long fd, long buf, long len, long flags, long addr, long alen)
 {
 	u8 lbuf[SA_MAX];
 	unsigned ll = 0;
-	void *la = addr ? sa_in(lbuf, (const void *)addr, (unsigned)alen, &ll) : NULL;
-	return kret(lsys6(SYS_sendto_, fd, buf, len, mflags(flags), (long)la, (long)ll));
+	if (addr || alen) {
+		long e = sa_in(lbuf, (const void *)addr, (unsigned)alen, &ll);
+		if (e < 0)
+			return kret(e);
+	}
+	return kret(lsys6(SYS_sendto_, fd, buf, len, mflags(flags), ll ? (long)lbuf : 0, (long)ll));
 }
 
 /* Divergence from the real AIX kernel (VM probe 2026-12-09): _enrecvfrom
- * there did NOT fill the sender address (*fromlen stayed 0, from all-zero) —
- * and Linux TCP recvmsg does not either (msg_namelen stays 0; measured on
- * kernel 6.14, both ends of a connected pair; UDP is filled by the kernel).
- * aixemu fills it POSIX-style via a getpeername fallback when the kernel
- * left it empty, so the ksocket-io from-address check passes. A fromlen
- * smaller than the sender address is reported capped (no over-report) on
- * both paths. */
+ * there did NOT fill the sender address on connected TCP (*fromlen stayed
+ * 0, from all-zero), and Linux TCP recvmsg does not either (msg_namelen
+ * stays 0; measured on kernel 6.14, both ends of a connected pair; UDP is
+ * filled by the kernel). aixemu fills it POSIX-style via a getpeername
+ * fallback when the kernel left it empty. *fromlen follows the AIX rule
+ * recorded for UDP (docs/abi/aixlibc.md, Sockets) on both paths: at most
+ * the caller's capacity is written; the reported length is the full
+ * address length, or 0 when the capacity was 0 (in=0 -> out=0, in=4 ->
+ * partial fill and out=16, in>=16 -> out=16). */
 long k__enrecvfrom(long fd, long buf, long len, long flags, long from, long fromlenp)
 {
 	unsigned *fl = (unsigned *)fromlenp;
@@ -212,16 +255,16 @@ long k__enrecvfrom(long fd, long buf, long len, long flags, long from, long from
 	if (fl && from) {
 		if (*fl) {
 			sa_out((void *)from, cap, *fl);
-			if (*fl > cap)
-				*fl = cap;
-		} else {
+			if (cap == 0)
+				*fl = 0;
+		} else if (cap) {
 			u8 lbuf[SA_MAX];
 			unsigned pl = SA_MAX;
 			if (lsys3(SYS_getpeername_, fd, (long)lbuf, (long)&pl) >= 0) {
 				unsigned n = pl < cap ? pl : cap;
 				memcpy((void *)from, lbuf, n);
-				*fl = n;
-				sa_out((void *)from, n, n);
+				sa_out((void *)from, cap, pl);
+				*fl = pl;
 			}
 		}
 	}
@@ -271,10 +314,15 @@ long k__esendmsg(long fd, long msg, long flags)
 {
 	struct kmsghdr m;
 	u8 sav[SA_MAX];
+	if (!msg)
+		return kret(-LNX_EFAULT);
 	msg_in(&m, (const u8 *)msg);
 	if (m.name && m.namelen) {
 		unsigned ll;
-		m.name = sa_in(sav, m.name, m.namelen, &ll);
+		long e = sa_in(sav, m.name, m.namelen, &ll);
+		if (e < 0)
+			return kret(e);
+		m.name = sav;
 		m.namelen = ll;
 	}
 	return kret(lsys3(SYS_sendmsg_, fd, (long)&m, mflags(flags)));
@@ -283,6 +331,8 @@ long k__esendmsg(long fd, long msg, long flags)
 long k__enrecvmsg(long fd, long msg, long flags)
 {
 	struct kmsghdr m;
+	if (!msg)
+		return kret(-LNX_EFAULT);
 	msg_in(&m, (const u8 *)msg);
 	unsigned cap = m.namelen;
 	/* msg_name here is the caller's output buffer: the kernel fills it
@@ -300,18 +350,36 @@ long k__enrecvmsg(long fd, long msg, long flags)
 }
 
 /* ---- options ----
- * AIX socket option numbers differ from Linux (sysroot sys/socket.h, the
- * AIX-marked values; SOL_SOCKET is 0xffff on AIX, 1 on Linux). Only
- * SOL_SOCKET options are translated: the IPPROTO_* levels are identical on
- * both and their options (e.g. TCP_NODELAY 1, TCP_MAXSEG 2) pass through,
- * as do unknown SOL_SOCKET options. getsockopt read-backs follow Linux semantics (the
- * actual value); the real AIX kernel returned the option number for some
- * options (VM probe 2026-12-09: SO_REUSEADDR val=4, SO_KEEPALIVE val=8) —
- * recorded, not chased. Value layouts pass through: struct timeval is the
- * same on both, and so is struct linger (2 x int: typedefs.facts records
- * size 8, align 4). SO_ERROR's value is an errno and is translated. Linux
- * numbers are powerpc64's (musl arch/powerpc64/bits/socket.h), which differ
- * from the generic ones for SO_RCVLOWAT..SO_SNDTIMEO. */
+ * Option numbers differ between AIX and Linux at every level, so each
+ * supported option goes through a table. At SOL_SOCKET, IPPROTO_IP,
+ * IPPROTO_TCP and IPPROTO_IPV6 an option missing from the table fails
+ * ENOPROTOOPT instead of reaching Linux as some unrelated option. Other
+ * levels (e.g. IPPROTO_UDP) pass through untranslated *(assumed)*. The
+ * levels are equal (IPPROTO_IP 0, IPPROTO_TCP 6, IPPROTO_IPV6 41) except
+ * SOL_SOCKET (AIX 0xffff, Linux 1).
+ * AIX numbers: sysroot/abi/macros.facts. Linux numbers: SOL_SOCKET from
+ * powerpc64 (musl arch/powerpc64/bits/socket.h, which differs from the
+ * generic header for SO_RCVLOWAT..SO_SNDTIMEO); the others from
+ * linux/in.h, linux/tcp.h and linux/in6.h (the same on every arch).
+ *
+ * Only options whose value layout is the same on both sides, or that are
+ * converted, are mapped. Same: int values; struct linger (2 x int:
+ * typedefs.facts size 8, align 4); IP_OPTIONS (raw option bytes);
+ * IP_MULTICAST_IF (struct in_addr); IP_MULTICAST_TTL/LOOP (Linux accepts
+ * the BSD u_char as well as an int); struct ip_mreq and struct ipv6_mreq
+ * (BSD and RFC 3493 layouts, as on Linux *(assumed)*: no AIX fact yet).
+ * Converted: SO_RCVTIMEO/SO_SNDTIMEO (struct timeval, below) and the
+ * SO_ERROR value (an errno). Not mapped: the ip_mreq_source options (AIX
+ * order is multiaddr, sourceaddr, interface per sysroot
+ * structs/ip_mreq_source.h; Linux puts interface second), IPV6_ADDRFORM
+ * (its value is an address family), and the IP_RECV* / IPV6_RECV* /
+ * IPV6_PKTINFO-style options, whose data arrives as control messages that
+ * aixemu does not convert.
+ *
+ * getsockopt read-backs follow Linux semantics (the actual value); the
+ * real AIX kernel returns the option number for enabled SOL_SOCKET boolean
+ * flags (docs/abi/aixlibc.md, Sockets: SO_REUSEADDR val=4, SO_KEEPALIVE
+ * val=8). Recorded, not emulated. */
 static const u32 so_map[][2] = { /* AIX, Linux powerpc64 */
 	{1, 1},       /* SO_DEBUG */
 	{2, 30},      /* SO_ACCEPTCONN */
@@ -330,16 +398,62 @@ static const u32 so_map[][2] = { /* AIX, Linux powerpc64 */
 	{4102, 18},   /* SO_RCVTIMEO */
 	{4103, 4},    /* SO_ERROR */
 	{4104, 3},    /* SO_TYPE */
-	{4106, 35},   /* SO_TIMESTAMPNS */
+	{4106, 35},   /* SO_TIMESTAMPNS (its control messages are not converted) */
 };
 
-static long so_opt(long lev, long opt)
+static const u32 ip_map[][2] = { /* AIX, Linux (linux/in.h) */
+	{1, 4},   /* IP_OPTIONS */
+	{2, 3},   /* IP_HDRINCL */
+	{3, 1},   /* IP_TOS */
+	{4, 2},   /* IP_TTL */
+	{9, 32},  /* IP_MULTICAST_IF */
+	{10, 33}, /* IP_MULTICAST_TTL */
+	{11, 34}, /* IP_MULTICAST_LOOP */
+	{12, 35}, /* IP_ADD_MEMBERSHIP */
+	{13, 36}, /* IP_DROP_MEMBERSHIP */
+};
+
+static const u32 tcp_map[][2] = { /* AIX, Linux (linux/tcp.h) */
+	{1, 1},  /* TCP_NODELAY */
+	{2, 2},  /* TCP_MAXSEG */
+	{17, 4}, /* TCP_KEEPIDLE */
+	{18, 5}, /* TCP_KEEPINTVL */
+	{19, 6}, /* TCP_KEEPCNT */
+};
+
+static const u32 ip6_map[][2] = { /* AIX, Linux (linux/in6.h) */
+	{4, 16},  /* IPV6_UNICAST_HOPS */
+	{9, 17},  /* IPV6_MULTICAST_IF */
+	{10, 18}, /* IPV6_MULTICAST_HOPS */
+	{11, 19}, /* IPV6_MULTICAST_LOOP */
+	{12, 20}, /* IPV6_JOIN_GROUP */
+	{13, 21}, /* IPV6_LEAVE_GROUP */
+	{37, 26}, /* IPV6_V6ONLY */
+	{39, 7},  /* IPV6_CHECKSUM */
+	{43, 67}, /* IPV6_TCLASS */
+	{45, 62}, /* IPV6_DONTFRAG */
+};
+
+#define OPTMAP(lv, t) {lv, t, sizeof t / sizeof t[0]}
+static const struct {
+	long lev;
+	const u32 (*map)[2];
+	size_t n;
+} opt_maps[] = {
+	OPTMAP(0xffff, so_map), OPTMAP(0, ip_map), OPTMAP(6, tcp_map), OPTMAP(41, ip6_map),
+};
+
+/* The Linux option number, or -1 for an option unknown at a mapped level. */
+static long opt_lin(long lev, long opt)
 {
-	if (lev != 0xffff) /* SOL_SOCKET */
-		return opt;
-	for (size_t i = 0; i < sizeof so_map / sizeof so_map[0]; i++)
-		if (so_map[i][0] == (u32)opt)
-			return so_map[i][1];
+	for (size_t i = 0; i < sizeof opt_maps / sizeof opt_maps[0]; i++) {
+		if (opt_maps[i].lev != lev)
+			continue;
+		for (size_t j = 0; j < opt_maps[i].n; j++)
+			if (opt_maps[i].map[j][0] == (u32)opt)
+				return opt_maps[i].map[j][1];
+		return -1;
+	}
 	return opt;
 }
 
@@ -348,14 +462,67 @@ static long so_level(long lev)
 	return lev == 0xffff ? 1 : lev; /* SOL_SOCKET */
 }
 
+/* SO_SNDTIMEO/SO_RCVTIMEO (AIX 4101/4102) take a struct timeval, which
+ * differs: AIX 64-bit is 16 bytes with an int tv_usec at +8 and 4 bytes of
+ * padding (typedefs.facts: size 16, align 8; alltypes.facts: suseconds_t is
+ * int); Linux ppc64 has a long tv_usec at +8. */
+struct aix_timeval {
+	i64 sec;
+	i32 usec;
+	i32 pad;
+};
+
+static int is_timeo(long lev, long opt)
+{
+	return lev == 0xffff && (opt == 4101 || opt == 4102);
+}
+
 long k_setsockopt(long fd, long lev, long opt, long val, long len)
 {
-	return kret(lsys5(SYS_setsockopt_, fd, so_level(lev), so_opt(lev, opt), val, len));
+	long lopt = opt_lin(lev, opt);
+	if (lopt < 0)
+		return kret(-LNX_ENOPROTOOPT);
+	if (is_timeo(lev, opt)) {
+		struct aix_timeval a;
+		i64 ltv[2];
+		if (!val)
+			return kret(-LNX_EFAULT);
+		if ((u32)len < sizeof a) /* as Linux does for its own struct */
+			return kret(-LNX_EINVAL);
+		memcpy(&a, (const void *)val, sizeof a);
+		ltv[0] = a.sec;
+		ltv[1] = a.usec;
+		return kret(lsys5(SYS_setsockopt_, fd, 1, lopt, (long)ltv, (long)sizeof ltv));
+	}
+	return kret(lsys5(SYS_setsockopt_, fd, so_level(lev), lopt, val, len));
 }
 
 long k_getsockopt(long fd, long lev, long opt, long val, long lenp)
 {
-	long r = lsys5(SYS_getsockopt_, fd, so_level(lev), so_opt(lev, opt), val, lenp);
+	long lopt = opt_lin(lev, opt);
+	if (lopt < 0)
+		return kret(-LNX_ENOPROTOOPT);
+	if (is_timeo(lev, opt)) {
+		struct aix_timeval a;
+		i64 ltv[2];
+		u32 ll = sizeof ltv;
+		if (!val || !lenp)
+			return kret(-LNX_EFAULT);
+		long r = lsys5(SYS_getsockopt_, fd, 1, lopt, (long)ltv, (long)&ll);
+		if (r < 0)
+			return kret(r);
+		a.sec = ltv[0];
+		a.usec = (i32)ltv[1];
+		a.pad = 0;
+		/* Like every getsockopt: at most the caller's length is written
+		 * and *optlen reports what was written (16 for a full buffer). */
+		u32 cap = *(u32 *)lenp;
+		u32 n = cap < sizeof a ? cap : (u32)sizeof a;
+		memcpy((void *)val, &a, n);
+		*(u32 *)lenp = n;
+		return 0;
+	}
+	long r = lsys5(SYS_getsockopt_, fd, so_level(lev), lopt, val, lenp);
 	if (r < 0)
 		return kret(r);
 	/* SO_ERROR returns a pending Linux errno in val: report the AIX value. */

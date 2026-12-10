@@ -1,3 +1,4 @@
+# Original to this project: the __aixlibc_* private interface between libc.a and the re-export modules (libpthreads.a, libiconv.a). Not AIX interface facts; see docs/PROVENANCE.md.
 __aixlibc_iconv_open
 __aixlibc_iconv
 __aixlibc_iconv_close

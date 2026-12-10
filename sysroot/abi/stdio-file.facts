@@ -1,3 +1,4 @@
+# Source: AIX 7.2 TL4 SP2 headers (private reference); interface facts (layouts/values), no IBM code. See docs/PROVENANCE.md.
 # stdio-file.spec measured with clang --target=powerpc64-ibm-aix
 sizeof FILE = 88
 offsetof FILE _ptr = 0

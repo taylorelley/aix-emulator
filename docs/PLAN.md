@@ -162,7 +162,8 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
 - [x] AIX root overlay (AIXEMU_ROOT): AIX system files such as /usr/ccs/lib/aix.mk
 - [x] IBM ksh93 running pipelines/AIX and Linux commands; IBM make
 - [x] AIX signal context (ucontext) for handlers that inspect/modify it
-      (M4: real ucontext fill, AIX si_code/siginfo, default death by
+      (M4: real ucontext fill with handler edits copied back, AIX
+      si_code/siginfo, default death by
       signal, sigaltstack fix, public sigaction, 32 MiB low memory --
       see the M4 phase note)
 - [ ] load()/dlopen via loader callback 0 (locales, plugins)

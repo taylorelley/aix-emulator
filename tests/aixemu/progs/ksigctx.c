@@ -26,6 +26,13 @@
  *      child forked before any sigaction is installed faults; the parent
  *      checks WIFSIGNALED + WTERMSIG=SIGSEGV and the probe's exit code
  *      reflects pass/fail (P7 only observes the same scenario).
+ *  P9  a handler that advances uc iar past the faulting load and returns:
+ *      execution resumes at the edited iar (asserted; the AIX side of this
+ *      contract is *(assumed)* until the probe is re-run on the VM).
+ *
+ * Asserted (the exit code reflects them; the rest are observations): P2
+ * handler ran with si_signo 11, si_code 50, si_addr at +24 and iar inside
+ * fault_load; P5 sigaltstack installs and the handler runs on it; P8; P9.
  *
  * Interface facts used (docs/abi/aixemu.md, docs/abi/aixlibc.md,
  * sysroot/abi/sigcontext.facts, sysroot/abi/macros.facts):
@@ -48,8 +55,8 @@
  * VM:   /tmp/ksigctx                      (via vm/remote.sh)
  * aixemu: AIXEMU_LIB=build/libc aixemu/aixemu /tmp/ksigctx
  * Expected: every phase prints its OBS lines and the final line is
- * "ksigctx: done"; exit 0 (the probe observes, it does not assert AIX
- * semantics -- the two streams are compared by hand). */
+ * "ksigctx: done"; exit 0 when every assertion above holds (other OBS lines
+ * are compared by hand). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +86,7 @@ struct aix_sigaction { unsigned long handler, mask[4]; int flags, pad; };
 #define UC_CR      (*(unsigned int *)((char *)uc + 336))
 
 static volatile long env_ran;          /* generic: handler reached its record */
-static long jmp_envs[6][160];          /* P1..P5 + spare, opaque jmp_bufs */
+static long jmp_envs[6][160];          /* P1..P5, P9; opaque jmp_bufs */
 
 /* ---- P0: plain handler, raise() ---- */
 static void h_plain(int sig) { (void)sig; env_ran = 1; }
@@ -161,6 +168,25 @@ static void h_onstack(int sig, void *si, void *uc)
 	p5_sp = UC_GPR(1);
 	p5_frame = (unsigned long)&probe; /* where the handler actually runs */
 	siglongjmp(jmp_envs[4], 1);
+}
+
+/* ---- P9: handler edits iar and returns ---- */
+static volatile int p9_entries;
+static void h_skip(int sig, void *si, void *uc)
+{
+	(void)sig; (void)si;
+	if (++p9_entries > 1)
+		siglongjmp(jmp_envs[5], 1); /* the edit was ignored: re-faulted */
+	UC_IAR += 4; /* skip the faulting load (one instruction) */
+}
+
+static int fails;
+static void ck(int ok, const char *what)
+{
+	if (!ok) {
+		printf("FAIL %s\n", what);
+		fails++;
+	}
 }
 
 /* ---- install helper: AIX struct sigaction, kernel call ---- */
@@ -259,6 +285,7 @@ int main(void)
 		if (sigsetjmp(jmp_envs[1], 1) == 0) {
 			unsigned long v = fault_load((unsigned long *)fa);
 			printf("OBS P2 fault_load returned %lx (unexpected: handler should longjmp)\n", v);
+			ck(0, "P2 fault recovered via the handler");
 		} else {
 			printf("OBS P2 handler ran=%d sig=%d\n", p2_ran, p2_sig);
 			printf("OBS P2 siginfo: signo=%d errno=%d code=%d w3=%d w4=%d w5=%d w6=%d\n",
@@ -282,6 +309,10 @@ int main(void)
 			if (p2_gpr30_seen)
 				printf("OBS P2   gpr[%d]\n", p2_gpr30_seen - 1);
 			printf("OBS P2 recovered via siglongjmp\n");
+			ck(p2_ran && p2_sig == SIGSEGV_ && p2_si[0] == SIGSEGV_, "P2 handler ran with SIGSEGV");
+			ck(p2_si[2] == 50, "P2 si_code 50 (SEGV_MAPERR)");
+			ck(p2_si_addr_at == 24, "P2 fault address at siginfo +24");
+			ck(p2_iar >= entry && p2_iar < entry + 256, "P2 iar inside fault_load");
 		}
 	}
 
@@ -340,6 +371,7 @@ int main(void)
 		int r = sigaltstack(&ss, &old);
 		printf("OBS P5 sigaltstack r=%d errno=%d old_flags=%d (SS_ONSTACK %d SS_DISABLE %d)\n",
 		       r, errno, r == 0 ? old.ss_flags : -1, SS_ONSTACK, SS_DISABLE);
+		ck(r == 0, "P5 sigaltstack installs");
 		if (r == 0) {
 			if (install(SIGSEGV_, h_onstack, SA_SIGINFO_ | SA_ONSTACK_)) {
 				printf("FAIL P5 _sigaction errno=%d\n", errno);
@@ -350,12 +382,14 @@ int main(void)
 			if (sigsetjmp(jmp_envs[4], 1) == 0) {
 				fault_load((unsigned long *)fa);
 				printf("OBS P5 fault_load returned (unexpected)\n");
+				ck(0, "P5 fault reached the handler");
 			} else {
 				int in_alt = p5_frame >= (unsigned long)astk &&
 				    p5_frame < (unsigned long)(astk + sizeof astk);
 				printf("OBS P5 ucontext sp=%lx, handler frame=%lx, altstack [%lx,%lx): ran on altstack: %s\n",
 				       p5_sp, p5_frame, (unsigned long)astk,
 				       (unsigned long)(astk + sizeof astk), in_alt ? "yes" : "no");
+				ck(in_alt, "P5 handler ran on the alternate stack");
 			}
 			/* back to the normal stack for P6 */
 			memset(&ss, 0, sizeof ss);
@@ -413,6 +447,21 @@ int main(void)
 		       st, st, WIFSIGNALED(st), WTERMSIG(st), p8_ok ? "PASS" : "FAIL");
 	}
 
+	/* P9: a handler's iar edit is honoured on return */
+	p9_entries = 0;
+	if (install(SIGSEGV_, h_skip, SA_SIGINFO_)) {
+		printf("FAIL P9 _sigaction errno=%d\n", errno);
+		return 1;
+	}
+	if (sigsetjmp(jmp_envs[5], 1) == 0) {
+		fault_load((unsigned long *)fa);
+		printf("OBS P9 resumed after the faulting load (entries=%d)\n", p9_entries);
+		ck(p9_entries == 1, "P9 handler ran once");
+	} else {
+		printf("OBS P9 re-faulted: the iar edit was not honoured\n");
+		ck(0, "P9 iar edit honoured");
+	}
+
 	printf("ksigctx: done\n");
-	return p8_ok ? 0 : 1;
+	return p8_ok && !fails ? 0 : 1;
 }

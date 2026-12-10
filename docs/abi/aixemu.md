@@ -90,6 +90,15 @@ AIX-shaped context:
   sigcontext.facts`). The ucontext describes the fault context: `sp`
   stays the fault-time sp even when the handler runs on an alternate
   stack. Non-fault delivery (kill/raise/pthread_kill) is unchanged.
+- **Fault vs sent signal:** a fault-type signal is treated as a fault
+  only when the host si_code is kernel-generated (> 0); the same signal
+  sent with kill/raise/tgkill keeps the sender fields (si_pid/si_uid).
+- **Context edits:** when the handler returns, its `ucontext_t`
+  (`gpr[0..31]`, `iar`, `lr`, `ctr`, `cr`, `xer`; not `msr`) is copied
+  back to the host frame, so editing `iar` resumes there (probe ksigctx
+  P9; the AIX side is *(assumed)* until P9 is run on the VM).
+- **SA_RESETHAND** stays on the host action: the host restores SIG_DFL
+  on delivery, and the `_sigaction` readback shows SIG_DFL to match.
 - **si_code values** (AIX namespace, VM-observed; Linux passes 1/1/1):
   SIGSEGV → **50** (`SEGV_MAPERR`), SIGILL → **30** (`ILL_ILLOPC`),
   SIGTRAP → **8**. SIGBUS/SIGFPE have no VM-observed AIX codes; the

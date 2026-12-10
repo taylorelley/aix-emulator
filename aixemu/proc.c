@@ -96,6 +96,26 @@ static void fill_ucontext(u64 *ctx, void *uc)
 	w[85] = (u32)regs[37];       /* xer @340 */
 }
 
+/* Copy the guest's (possibly handler-edited) ucontext back into the Linux
+ * frame, so a handler that changes iar/gpr/lr/ctr/cr/xer resumes there on
+ * return. msr is not copied: Linux only honours its LE bit on sigreturn. */
+static void store_ucontext(const u64 *ctx, void *uc)
+{
+	if (!uc)
+		return;
+	u64 *regs = *(u64 **)((u8 *)uc + 168 + 56);
+	if (!regs)
+		return;
+	for (int i = 0; i < 32; i++)
+		regs[i] = ctx[6 + i];
+	regs[32] = ctx[39];
+	regs[36] = ctx[40];
+	regs[35] = ctx[41];
+	const u32 *w = (const u32 *)ctx;
+	regs[38] = w[84];
+	regs[37] = w[85];
+}
+
 /* Deliver a Linux signal to the AIX handler: AIX siginfo_t (64 bytes:
  * si_signo 0, si_errno 4, si_code 8, si_pid 12, si_uid 16, si_status 20,
  * si_addr 24). */
@@ -108,8 +128,10 @@ static void on_signal(int lsig, void *linfo, void *uc)
 	i32 si[16] = {0};
 	i32 *li = linfo;
 	/* Hardware-fault signals (AIX SIGILL 4, SIGTRAP 5, SIGFPE 8, SIGBUS 10,
-	 * SIGSEGV 11) carry a fault address and an AIX si_code. */
-	int fault = a == 4 || a == 5 || a == 8 || a == 10 || a == 11;
+	 * SIGSEGV 11) carry a fault address and an AIX si_code. Only kernel-
+	 * generated ones (Linux si_code > 0) are faults; kill/raise/tgkill
+	 * (SI_USER 0, SI_TKILL/SI_QUEUE < 0) keep the sender fields. */
+	int fault = (a == 4 || a == 5 || a == 8 || a == 10 || a == 11) && li[2] > 0;
 	si[0] = a;
 	si[1] = li[1]; /* si_errno */
 	if (fault) {
@@ -131,9 +153,11 @@ static void on_signal(int lsig, void *linfo, void *uc)
 	u64 ctx[128] = {0};
 	if (fault)
 		fill_ucontext(ctx, uc); /* the ucontext describes the fault frame */
-	if (hflags[a] & 2) /* SA_RESETHAND */
+	if (hflags[a] & 2) /* SA_RESETHAND: the host already reset; keep readback in step */
 		handler[a] = 0;
 	((void (*)(long, long, long))h)(a, (long)si, (long)ctx);
+	if (fault)
+		store_ucontext(ctx, uc);
 }
 
 /* AIX sa_flags -> Linux */
@@ -174,8 +198,9 @@ long k_sigaction(long sig, long act, long oact)
 	hmask[sig] = *(u64 *)(a + 8);
 	u64 lact[4] = {h <= 1 ? h : (u64)on_signal, (h <= 1 ? 0 : 4 /* SA_SIGINFO */) | flags_a2l(f),
 		       0, set_a2l((u64 *)(a + 8))};
-	if (h > 1)
-		lact[1] &= ~0x80000000UL; /* SA_RESETHAND is emulated in on_signal */
+	/* SA_RESETHAND stays on the host action: the kernel then restores
+	 * SIG_DFL on delivery, so a second fault takes the default action
+	 * instead of reaching on_signal with no handler and re-faulting. */
 	return kret(lsys4(SYS_rt_sigaction, l, lact, 0, 8));
 }
 

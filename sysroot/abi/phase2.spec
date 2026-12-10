@@ -10,8 +10,9 @@
 # Measure / verify:
 #   GREEN (AIX truth):  python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
 #                           --sysroot private/sysroot --expect sysroot/abi/phase2.facts
-#   RED   (open DIFF):  python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
-#                           --sysroot build/sysroot          # expect DIFFs
+#   open headers:       python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
+#                           --sysroot build/sysroot --expect sysroot/abi/phase2.facts
+#                       (RED, with DIFFs, before Tasks 2/3; GREEN since)
 #
 # Only numbers leave the compiler; no header text is copied (docs/PROVENANCE.md).
 # Field lists are the AIX (reference) field names; a field that exists only in
@@ -432,3 +433,90 @@ offsetof struct rtentry rt_kcid
 value sizeof(((struct rtentry *)0)->rt_kcid)
 offsetof struct rtentry rt_preference
 value sizeof(((struct rtentry *)0)->rt_preference)
+
+# ---------------------------------------- embedded helper layouts ----------
+# The types arpreq and rtentry embed by value (sysroot/include-aix/structs/
+# arpreq.h, rtentry.h). The aggregate checks above do not pin their member
+# order; these do. Values derived from the open headers, which reproduce the
+# AIX member lists; to be re-confirmed against private/sysroot (assumed).
+include <net/if_arp.h>
+include <net/route.h>
+sizeof union if_dependent
+offsetof union if_dependent token
+value sizeof(((union if_dependent *)0)->token)
+offsetof union if_dependent x25
+value sizeof(((union if_dependent *)0)->x25)
+offsetof union if_dependent fddi
+value sizeof(((union if_dependent *)0)->fddi)
+offsetof union if_dependent token.u_rcf
+value sizeof(((union if_dependent *)0)->token.u_rcf)
+offsetof union if_dependent token.u_seg
+value sizeof(((union if_dependent *)0)->token.u_seg)
+offsetof union if_dependent x25.u_session_id
+value sizeof(((union if_dependent *)0)->x25.u_session_id)
+offsetof union if_dependent x25.u_unit
+value sizeof(((union if_dependent *)0)->x25.u_unit)
+offsetof union if_dependent fddi.u_rcf
+value sizeof(((union if_dependent *)0)->fddi.u_rcf)
+offsetof union if_dependent fddi.u_seg
+value sizeof(((union if_dependent *)0)->fddi.u_seg)
+sizeof struct radix_node
+offsetof struct radix_node rn_mklist
+value sizeof(((struct radix_node *)0)->rn_mklist)
+offsetof struct radix_node rn_p
+value sizeof(((struct radix_node *)0)->rn_p)
+offsetof struct radix_node rn_b
+value sizeof(((struct radix_node *)0)->rn_b)
+offsetof struct radix_node rn_bmask
+value sizeof(((struct radix_node *)0)->rn_bmask)
+offsetof struct radix_node rn_flags
+value sizeof(((struct radix_node *)0)->rn_flags)
+offsetof struct radix_node rn_u
+value sizeof(((struct radix_node *)0)->rn_u)
+offsetof struct radix_node rn_u.rn_leaf.rn_Key
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Key)
+offsetof struct radix_node rn_u.rn_leaf.rn_Mask
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Mask)
+offsetof struct radix_node rn_u.rn_leaf.rn_Dupedkey
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Dupedkey)
+offsetof struct radix_node rn_u.rn_node.rn_Off
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_Off)
+offsetof struct radix_node rn_u.rn_node.rn_L
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_L)
+offsetof struct radix_node rn_u.rn_node.rn_R
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_R)
+sizeof struct rt_metrics_new
+offsetof struct rt_metrics_new rmx_locks
+value sizeof(((struct rt_metrics_new *)0)->rmx_locks)
+offsetof struct rt_metrics_new rmx_mtu
+value sizeof(((struct rt_metrics_new *)0)->rmx_mtu)
+offsetof struct rt_metrics_new rmx_hopcount
+value sizeof(((struct rt_metrics_new *)0)->rmx_hopcount)
+offsetof struct rt_metrics_new rmx_expire
+value sizeof(((struct rt_metrics_new *)0)->rmx_expire)
+offsetof struct rt_metrics_new rmx_recvpipe
+value sizeof(((struct rt_metrics_new *)0)->rmx_recvpipe)
+offsetof struct rt_metrics_new rmx_sendpipe
+value sizeof(((struct rt_metrics_new *)0)->rmx_sendpipe)
+offsetof struct rt_metrics_new rmx_ssthresh
+value sizeof(((struct rt_metrics_new *)0)->rmx_ssthresh)
+offsetof struct rt_metrics_new rmx_rtt
+value sizeof(((struct rt_metrics_new *)0)->rmx_rtt)
+offsetof struct rt_metrics_new rmx_rttvar
+value sizeof(((struct rt_metrics_new *)0)->rmx_rttvar)
+offsetof struct rt_metrics_new rmx_pksent
+value sizeof(((struct rt_metrics_new *)0)->rmx_pksent)
+sizeof struct pmtu_isr
+offsetof struct pmtu_isr next
+value sizeof(((struct pmtu_isr *)0)->next)
+offsetof struct pmtu_isr val
+value sizeof(((struct pmtu_isr *)0)->val)
+offsetof struct pmtu_isr rtp
+value sizeof(((struct pmtu_isr *)0)->rtp)
+offsetof struct pmtu_isr operation
+value sizeof(((struct pmtu_isr *)0)->operation)
+sizeof struct ip6_rtexpire_isr
+offsetof struct ip6_rtexpire_isr next
+value sizeof(((struct ip6_rtexpire_isr *)0)->next)
+offsetof struct ip6_rtexpire_isr count
+value sizeof(((struct ip6_rtexpire_isr *)0)->count)

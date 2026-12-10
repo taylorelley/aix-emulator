@@ -15,7 +15,8 @@ struct acct {
 	unsigned short ac_mem;
 	unsigned short ac_io;
 	unsigned short ac_rw;
-	char ac_comm[12];
+	char ac_comm[12];	/* 12 bytes: bound copies by sizeof ac_comm, not
+				 * ACCT_COMM (16, musl's struct acct_v3 bound) */
 	unsigned long ac_ctime;
 	unsigned int ac_ckey;
 	int reserved[5];

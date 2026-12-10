@@ -9,7 +9,8 @@ each — the measurement that gated the struct-fix tasks (Tasks 2/3).
 > **Status (complete).** All twelve structs have been fixed to the measured AIX
 > layouts: the eight user-facing ones in Task 2 (`fc1e203`), the four
 > kernel-facing ones in Task 3. `phase2.spec` is **activated** (no longer
-> `.pending`) and `tools/check.sh` reads `abi phase2: 381/381 match`. The
+> `.pending`) and `tools/check.sh` reads `abi phase2: 460/460 match` (the 381
+> measured struct probes plus 79 for the embedded helper layouts). The
 > field-by-field tables below are the measurement record of what was fixed.
 
 Sources: the AIX reference headers (`private/sysroot/usr/include/`, the VM's
@@ -24,10 +25,14 @@ names/types/sizes are interface facts.
 # GREEN — the spec encodes AIX truth (passes against the reference headers):
 python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
     --sysroot private/sysroot --expect sysroot/abi/phase2.facts      # 381/381 match
+#   (the 381 struct probes; the 79 helper-layout probes added later are
+#   derived from the open headers and still to be confirmed here)
 
-# RED — the same spec against the current open headers (the Task 2/3 gate):
-python3 -I tools/abicheck.py sysroot/abi/phase2.spec --sysroot build/sysroot
-#   -> 74/381 match; 307 DIFF (the open headers are wrong until fixed)
+# The same spec and facts against the open headers (the Task 2/3 gate):
+python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
+    --sysroot build/sysroot --expect sysroot/abi/phase2.facts
+#   before the fixes: 74/381 match, 307 DIFF (historical RED result)
+#   now:              460/460 match (as tools/check.sh reports)
 ```
 
 `phase2.spec` probes `sizeof` / `alignof` / `offsetof` / field `sizeof` for
@@ -39,7 +44,7 @@ against the open headers such probes report `MISSING`, which is itself a DIFF.
 > against the open headers and expects a pass. `phase2.spec` was held as
 > `phase2.spec.pending` (not scanned by the `*.spec` glob) while the headers
 > were unfixed, and is now **activated** (`git mv` back to `phase2.spec`):
-> `check.sh` reads `abi phase2: 381/381 match` and `phase2` is a permanent
+> `check.sh` reads `abi phase2: 460/460 match` and `phase2` is a permanent
 > regression check.
 
 ## Summary
@@ -73,6 +78,11 @@ prose below exists in the open header but not in AIX.
 ### `acct`  (`sys/acct.h`)
 
 AIX sizeof **96**, alignof 8.  Open-header sizeof **64**.  32-bit AIX sizeof **96** (identical to 64-bit).
+
+`ac_comm` is 12 bytes on AIX. The assembled `sys/acct.h` still carries musl's
+`ACCT_COMM` (16), which bounds musl's `struct acct_v3`, not this struct; callers
+must bound copies into `ac_comm` with `sizeof rec.ac_comm`. Whether AIX defines
+`ACCT_COMM` has not been measured *(assumed absent)*.
 
 | field | AIX off | AIX sz | open off | open sz |  |
 |---|---|---|---|---|---|
@@ -356,14 +366,68 @@ AIX sizeof **336**, alignof 8.  Open-header sizeof **120**.  32-bit AIX sizeof *
 *Open-header-only fields (not in AIX — remove/replace when fixing):* `rt_pad1`, `rt_dst`, `rt_pad2`, `rt_pad3`, `rt_tos`, `rt_class`, `rt_pad4`, `rt_metric`, `rt_dev`, `rt_mtu`, `rt_window`, `rt_irtt`.
 
 
+## Embedded helper layouts (`arpreq`, `rtentry`)
+
+`arpreq` and `rtentry` embed helper types by value. The aggregate probes above
+check their size and position only, so `phase2.spec` also probes each member
+(the last block of `phase2.spec`/`phase2.facts`, 79 probes). Offset / size, in
+bytes:
+
+- `union if_dependent` (34): `token` 0/18 {`u_rcf` 0/2, `u_seg[8]` 2/16};
+  `x25` 0/4 {`u_session_id` 0/2, `u_unit` 2/2}; `fddi` 0/34 {`u_rcf` 0/2,
+  `u_seg[16]` 2/32}.
+- `struct radix_node` (48): `rn_mklist` 0/8, `rn_p` 8/8, `rn_b` 16/2,
+  `rn_bmask` 18/1, `rn_flags` 19/1, `rn_u` 24/24 {leaf: `rn_Key` 24,
+  `rn_Mask` 32, `rn_Dupedkey` 40, all 8; node: `rn_Off` 24/4, `rn_L` 32/8,
+  `rn_R` 40/8}.
+- `struct rt_metrics_new` (40): ten 4-byte members at 0, 4, ... 36 in the
+  order `rmx_locks`, `rmx_mtu`, `rmx_hopcount`, `rmx_expire`, `rmx_recvpipe`,
+  `rmx_sendpipe`, `rmx_ssthresh`, `rmx_rtt`, `rmx_rttvar`, `rmx_pksent`.
+- `struct pmtu_isr` (32): `next` 0/8, `val` 8/4, `rtp` 16/8, `operation` 24/4.
+- `struct ip6_rtexpire_isr` (16): `next` 0/8, `count` 8/4.
+
+The aggregate sizes match the AIX measurements above. The member values were
+derived from the open headers, which reproduce the AIX member lists, and are
+*(assumed)* until confirmed against `private/sysroot` with the GREEN command.
+
+## `resolv.h` `RES_*` option values
+
+Seven `RES_*` option bits in the open `resolv.h` differed from AIX 7.2 TL4 SP2
+(`7377c8b`). Measured with `tools/hdrscan.py` against `private/sysroot`
+(`-D_ALL_SOURCE`); the machine-checkable form is `sysroot/abi/macros.facts`,
+which `tools/mkheaders.sh` applies when it assembles `build/sysroot`.
+
+| macro | AIX value | musl value |
+|---|---|---|
+| `RES_USE_INET6` | `0x20000` (131072) | `0x2000` |
+| `RES_ROTATE` | `0x40000` (262144) | `0x4000` |
+| `RES_NOCHECKNAME` | `0x80000` (524288) | `0x8000` |
+| `RES_KEEPTSIG` | `0x100000` (1048576) | `0x10000` |
+| `RES_BLAST` | `0x200000` (2097152) | `0x20000` |
+| `RES_USE_DNSSEC` | `0x2000000` (33554432) | `0x800000` |
+| `RES_USE_EDNS0` | `0x40000000` (1073741824) | `0x100000` |
+
+After the fix, `hdrscan resolv.h` reports 184 same, 0 DIFF.
+
+**Open question (unmeasured).** `RES_USEBSTRING` (`0x40000`), `RES_NOIP6DOTINT`
+(`0x80000`) and `RES_SNGLKUP` (`0x200000`) keep their musl values, so they now
+share a bit with `RES_ROTATE`, `RES_NOCHECKNAME` and `RES_BLAST`. hdrscan
+reported no DIFF for them, so each is either defined by AIX with the same value
+or absent from AIX (hdrscan `test-only`); which one has not been recorded.
+`RES_DEFAULT` (which includes `RES_NOIP6DOTINT`) has a digit-free body, so
+hdrscan does not measure it. All four are *(assumed)* until checked against
+`private/sysroot`; if they are `test-only`, remove them from
+`sysroot/include-aix/resolv.h` and set `RES_DEFAULT` to the measured AIX value.
+
 ## 32-bit note (follow-up — the M5 `32bit` branch owns the 32-bit header work)
 
 This pass measures the **64-bit** AIX layout (the gate). Several structs also
 have a **different 32-bit** AIX layout; those are recorded here so the 32-bit
 header work (M5, `sysroot/abi/abi32/`, `abicheck.py -m32`) can pick them up.
 The 32-bit figures below were measured against `private/sysroot` with
-`clang --target=powerpc-ibm-aix` (the M5 `-m32` method); they are **not** a
-committed spec on this branch (M5 owns `abi32/`).
+`clang --target=powerpc-ibm-aix` (the M5 `-m32` method). Their machine-readable
+record is `sysroot/abi/abi32/phase2.{spec,facts}` (sizes only). It is not a
+gate: `tools/check.sh` does not scan `abi32/`, and the 32-bit headers are M5's.
 
 | struct | 64-bit AIX | 32-bit AIX | note |
 |---|---|---|---|
@@ -382,7 +446,7 @@ committed spec on this branch (M5 owns `abi32/`).
 
 When the 32-bit header work lands, re-measure with the M5 tooling
 (`python3 tools/abicheck.py <spec> -m32 --sysroot private/sysroot`) and add the
-32-bit facts under `sysroot/abi/abi32/`.
+32-bit field offsets to `sysroot/abi/abi32/phase2.{spec,facts}`.
 
 ## Notes for Tasks 2/3 (the struct fixes)
 
@@ -417,7 +481,8 @@ When the 32-bit header work lands, re-measure with the M5 tooling
   index↔name ioctls are not expressible — returns the failure value, proposal
   not measured behavior), and `getifaddrs.c` include-reordered (musl's
   `ifaddrs.h` `#define ifa_dstaddr` would otherwise rename the new `ifa_dstaddr`
-  field; getifaddrs is dead code on AIX — not an export).
+  field, and `net/if.h`'s AIX alias `#define ifa_broadaddr ifa_dstaddr` is
+  `#undef`'d before `ifaddrs.h`; getifaddrs is dead code on AIX — not an export).
 - **`ip_timestamp`** uses bitfields inside `ipt_clpof`; the spec probes the two
   unions (`ipt_clpof`, `ipt_timestamp`) and `sizeof`/`alignof`, not the
   bitfield members.

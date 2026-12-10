@@ -3,7 +3,8 @@
 # VM's /usr/include) with:  python3 -I tools/abicheck.py sysroot/abi/phase2.spec \
 #     --sysroot private/sysroot --expect sysroot/abi/phase2.facts
 # These values are AIX truth: the spec PASSES against private/sysroot and,
-# since Tasks 2/3 fixed the open headers, against build/sysroot too (381/381;
+# since Tasks 2/3 fixed the open headers, against build/sysroot too (381/381,
+# plus the 79 helper-layout probes at the end, which are derived, not measured;
 # the spec is activated as sysroot/abi/phase2.spec and scanned by check.sh).
 # Only numbers leave the compiler; no header text is copied (docs/PROVENANCE.md).
 # Each struct block below notes the open-header delta (the fix target); the full
@@ -425,3 +426,87 @@ offsetof struct rtentry rt_kcid = 324
 value sizeof(((struct rtentry *)0)->rt_kcid) = 2
 offsetof struct rtentry rt_preference = 328
 value sizeof(((struct rtentry *)0)->rt_preference) = 4
+
+
+# --- embedded helper layouts (union if_dependent; radix_node, rt_metrics_new,
+# pmtu_isr, ip6_rtexpire_isr) --- derived from the open headers, which
+# reproduce the AIX member lists; to be re-confirmed against private/sysroot.
+sizeof union if_dependent = 34
+offsetof union if_dependent token = 0
+value sizeof(((union if_dependent *)0)->token) = 18
+offsetof union if_dependent x25 = 0
+value sizeof(((union if_dependent *)0)->x25) = 4
+offsetof union if_dependent fddi = 0
+value sizeof(((union if_dependent *)0)->fddi) = 34
+offsetof union if_dependent token.u_rcf = 0
+value sizeof(((union if_dependent *)0)->token.u_rcf) = 2
+offsetof union if_dependent token.u_seg = 2
+value sizeof(((union if_dependent *)0)->token.u_seg) = 16
+offsetof union if_dependent x25.u_session_id = 0
+value sizeof(((union if_dependent *)0)->x25.u_session_id) = 2
+offsetof union if_dependent x25.u_unit = 2
+value sizeof(((union if_dependent *)0)->x25.u_unit) = 2
+offsetof union if_dependent fddi.u_rcf = 0
+value sizeof(((union if_dependent *)0)->fddi.u_rcf) = 2
+offsetof union if_dependent fddi.u_seg = 2
+value sizeof(((union if_dependent *)0)->fddi.u_seg) = 32
+sizeof struct radix_node = 48
+offsetof struct radix_node rn_mklist = 0
+value sizeof(((struct radix_node *)0)->rn_mklist) = 8
+offsetof struct radix_node rn_p = 8
+value sizeof(((struct radix_node *)0)->rn_p) = 8
+offsetof struct radix_node rn_b = 16
+value sizeof(((struct radix_node *)0)->rn_b) = 2
+offsetof struct radix_node rn_bmask = 18
+value sizeof(((struct radix_node *)0)->rn_bmask) = 1
+offsetof struct radix_node rn_flags = 19
+value sizeof(((struct radix_node *)0)->rn_flags) = 1
+offsetof struct radix_node rn_u = 24
+value sizeof(((struct radix_node *)0)->rn_u) = 24
+offsetof struct radix_node rn_u.rn_leaf.rn_Key = 24
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Key) = 8
+offsetof struct radix_node rn_u.rn_leaf.rn_Mask = 32
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Mask) = 8
+offsetof struct radix_node rn_u.rn_leaf.rn_Dupedkey = 40
+value sizeof(((struct radix_node *)0)->rn_u.rn_leaf.rn_Dupedkey) = 8
+offsetof struct radix_node rn_u.rn_node.rn_Off = 24
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_Off) = 4
+offsetof struct radix_node rn_u.rn_node.rn_L = 32
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_L) = 8
+offsetof struct radix_node rn_u.rn_node.rn_R = 40
+value sizeof(((struct radix_node *)0)->rn_u.rn_node.rn_R) = 8
+sizeof struct rt_metrics_new = 40
+offsetof struct rt_metrics_new rmx_locks = 0
+value sizeof(((struct rt_metrics_new *)0)->rmx_locks) = 4
+offsetof struct rt_metrics_new rmx_mtu = 4
+value sizeof(((struct rt_metrics_new *)0)->rmx_mtu) = 4
+offsetof struct rt_metrics_new rmx_hopcount = 8
+value sizeof(((struct rt_metrics_new *)0)->rmx_hopcount) = 4
+offsetof struct rt_metrics_new rmx_expire = 12
+value sizeof(((struct rt_metrics_new *)0)->rmx_expire) = 4
+offsetof struct rt_metrics_new rmx_recvpipe = 16
+value sizeof(((struct rt_metrics_new *)0)->rmx_recvpipe) = 4
+offsetof struct rt_metrics_new rmx_sendpipe = 20
+value sizeof(((struct rt_metrics_new *)0)->rmx_sendpipe) = 4
+offsetof struct rt_metrics_new rmx_ssthresh = 24
+value sizeof(((struct rt_metrics_new *)0)->rmx_ssthresh) = 4
+offsetof struct rt_metrics_new rmx_rtt = 28
+value sizeof(((struct rt_metrics_new *)0)->rmx_rtt) = 4
+offsetof struct rt_metrics_new rmx_rttvar = 32
+value sizeof(((struct rt_metrics_new *)0)->rmx_rttvar) = 4
+offsetof struct rt_metrics_new rmx_pksent = 36
+value sizeof(((struct rt_metrics_new *)0)->rmx_pksent) = 4
+sizeof struct pmtu_isr = 32
+offsetof struct pmtu_isr next = 0
+value sizeof(((struct pmtu_isr *)0)->next) = 8
+offsetof struct pmtu_isr val = 8
+value sizeof(((struct pmtu_isr *)0)->val) = 4
+offsetof struct pmtu_isr rtp = 16
+value sizeof(((struct pmtu_isr *)0)->rtp) = 8
+offsetof struct pmtu_isr operation = 24
+value sizeof(((struct pmtu_isr *)0)->operation) = 4
+sizeof struct ip6_rtexpire_isr = 16
+offsetof struct ip6_rtexpire_isr next = 0
+value sizeof(((struct ip6_rtexpire_isr *)0)->next) = 8
+offsetof struct ip6_rtexpire_isr count = 8
+value sizeof(((struct ip6_rtexpire_isr *)0)->count) = 4

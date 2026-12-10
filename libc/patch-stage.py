@@ -82,6 +82,30 @@ const char *__tm_to_tzname('''),
     # The default locale is single-byte C, as on AIX (musl defaults to C.UTF-8).
     ('src/locale/locale_map.c', '(val = "C.UTF-8");', '(val = "C");'),
     ('src/locale/locale_map.c', "if (val[0]=='.' || val[n]) val = \"C.UTF-8\";", "if (val[0]=='.' || val[n]) val = \"C\";"),
+    # AIX struct statfs (sysroot/include-aix/structs/statfs.h): f_fsize is the
+    # fundamental block size (musl's f_frsize), f_name_max the component name
+    # length (musl's f_namelen), and there is no flags field.
+    ('src/stat/statvfs.c', 'out->f_frsize = in->f_frsize ? in->f_frsize : in->f_bsize;',
+     'out->f_frsize = in->f_fsize ? in->f_fsize : in->f_bsize;'),
+    ('src/stat/statvfs.c', 'out->f_flag = in->f_flags;\n\tout->f_namemax = in->f_namelen;',
+     'out->f_flag = 0;\n\tout->f_namemax = in->f_name_max;'),
+    # AIX struct sysinfo has no memory fields and __lsysinfo is stubbed to
+    # -ENOSYS (libc/src/aix/thread.c): the open libc cannot report physical
+    # memory, so _SC_PHYS_PAGES/_SC_AVPHYS_PAGES are unsupported here.
+    ('src/conf/sysconf.c',
+     '\t\tunsigned long long mem;\n\t\tstruct sysinfo si;\n\t\t__lsysinfo(&si);\n'
+     '\t\tif (!si.mem_unit) si.mem_unit = 1;\n\t\tif (name==_SC_PHYS_PAGES) mem = si.totalram;\n'
+     '\t\telse mem = si.freeram + si.bufferram;\n\t\tmem *= si.mem_unit;\n\t\tmem /= PAGE_SIZE;\n'
+     '\t\treturn (mem > LONG_MAX) ? LONG_MAX : mem;',
+     '\t\t/* AIX: struct sysinfo has no memory fields; __lsysinfo is -ENOSYS. */\n'
+     '\t\treturn -1;'),
+    # AIX struct sysinfo has no load fields either: getloadavg is unsupported
+    # here (AIX's own libc provides it); keep musl's n<=0 edge semantics.
+    ('src/legacy/getloadavg.c',
+     '\tstruct sysinfo si;\n\tif (n <= 0) return n ? -1 : 0;\n\tsysinfo(&si);\n'
+     '\tif (n > 3) n = 3;\n\tfor (int i=0; i<n; i++)\n\t\ta[i] = 1.0/(1<<SI_LOAD_SHIFT) * si.loads[i];\n'
+     '\treturn n;',
+     '\tif (n <= 0) return n ? -1 : 0;\n\t(void)a;\n\treturn -1;'),
 ]
 # posix_spawn: AIX field names; AIX's file-actions object is a single pointer.
 import glob

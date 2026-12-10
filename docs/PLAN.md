@@ -5,7 +5,7 @@ programs on Linux, derived clean-room from public documentation, permissively
 licensed open-source projects, and measured interface facts from licensed AIX
 media (see `PROVENANCE.md`).
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-10.
 
 ## Status
 
@@ -137,15 +137,23 @@ facts.
 - [x] CI (.github/workflows/ci.yml): builds binutils (patched), sysroot,
       kit, libc++ from scratch; tools/check.sh verifies all committed facts,
       header compiles, declarations, runtime test build
-- [ ] Release tarball of `build/aixkit` (binutils + scripts + open sysroot)
-- [ ] Documentation: user guide, how to regenerate facts, how to add a library
-- [ ] Licence/provenance review of every committed facts file
-- [ ] Verify download signatures (binutils, musl) with imported keys
+- [ ] Release tarball of `build/aixkit` — script ready (`tools/mktarball.sh`:
+      kit + `LICENCE` + `third_party/licenses/` + `NOTICE`); the final build
+      and publish are owner-gated (from the merged tree, post-merge)
+- [x] Documentation: user guide (`docs/USER-GUIDE.md`), how to regenerate
+      facts (`docs/REGENERATE-FACTS.md`), how to add a library
+      (`docs/ADD-A-LIBRARY.md`)
+- [x] Licence/provenance review of every committed facts file on this branch
+      (`docs/PROVENANCE-REVIEW.md`); milestone-branch files re-checked on the
+      merged tree
+- [ ] Verify download signatures (binutils, musl) with imported keys (the
+      sha256 checksum pins are in place; GPG signature verification needs an
+      owner key-policy decision)
 
 ### Housekeeping
-- [ ] Disk space: the host disk is about 97% full; clean `build/src` after builds,
-      and consider moving `private/vm` to another disk
-- [ ] Choose a final project name (currently "aixkit")
+- [ ] Disk space: clean `build/src` after builds, and consider moving
+      `private/vm` to another disk (host maintenance)
+- [x] Final project name: **aixkit** (owner decision — kept, no rename)
 
 ## Phase C: run existing AIX binaries on Linux (aixemu)
 

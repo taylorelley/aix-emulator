@@ -289,8 +289,25 @@ static void relocate(struct module *m)
 	}
 }
 
+/* Set while the executable and its dependency tree load: any missing
+ * module then is fatal, as before runtime load() existed. */
+static int loading_exe;
+
+/* Drop a module whose load failed from the cache, so a later load() can
+ * retry once the missing dependency exists. Its mapping is leaked. */
+static void forget_module(struct module *m)
+{
+	for (struct module **p = &modules; *p; p = &(*p)->next)
+		if (*p == m) {
+			*p = m->next;
+			return;
+		}
+}
+
 struct module *load_module(const char *spec, int is_exe)
 {
+	if (is_exe)
+		loading_exe = 1;
 	for (struct module *m = modules; m; m = m->next)
 		if (!strcmp(m->spec, spec))
 			return m;
@@ -313,14 +330,14 @@ struct module *load_module(const char *spec, int is_exe)
 	if (!img) {
 		/* Load-time (exe) failure is fatal; a runtime load of a missing
 		 * module is an error the caller handles (returns -1/ENOENT). */
-		if (is_exe)
-			die("cannot find %s (searched --lib directories)", spec);
+		if (loading_exe)
+			die("cannot find %s (searched --lib directories)", is_exe ? spec : base);
 		return NULL;
 	}
 	if (member[0]) {
 		img = archive_member(img, size, member, &size);
 		if (!img) {
-			if (is_exe)
+			if (loading_exe)
 				die("%s: no member %s", base, member);
 			return NULL;
 		}
@@ -342,10 +359,19 @@ struct module *load_module(const char *spec, int is_exe)
 		else
 			snprintf_s(dep, sizeof dep, "%s", b);
 		m->imp_mod[i] = load_module(dep, 0);
+		if (!m->imp_mod[i]) {
+			/* A runtime load fails as a whole when a dependency is
+			 * missing (load() reports it), rather than binding the
+			 * dependency's imports to zero. */
+			forget_module(m);
+			return NULL;
+		}
 	}
 	relocate(m);
 	if (unresolved_count && is_exe)
 		eprintf("aixemu: %d unresolved imports (calls to them will fault)\n", unresolved_count);
+	if (is_exe)
+		loading_exe = 0;
 	return m;
 }
 

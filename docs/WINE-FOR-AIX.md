@@ -4,7 +4,7 @@ Date: 2026-12-10. Status: decision recorded; research milestone complete
 (no build work follows from it).
 
 **Decision: "Wine for AIX" is not feasible as a build milestone.** No prior
-art exists for Wine on AIX or PowerPC-AIX, and every feasibility route is
+art was found for Wine on AIX or PowerPC-AIX, and every feasibility route is
 hard-blocked on something that does not exist. This document records the
 research outcome so the question is settled, not left open. The underlying
 research is a sourced librarian pass (2026-12-09) covering Wine 11.23 and the
@@ -15,8 +15,10 @@ the end.
 The research was not valueless: it confirmed that the AIX `/unix` kernel-call
 surface is largely adequate for a Wine-like layer, and the two real gaps it
 identified — `dlopen` of host objects, and signal delivery with real fault
-context — were both closed by this project's M2 (loader) and M4 (signal
-delivery) milestones.
+context — are addressed by this project's M2 (loader; PR #4) and M4 (signal
+delivery; PR #6) milestones. Both PRs are still open: until they merge, this
+tree still has the `dlopen`/`dlsym` stubs (`libc/src/aix/compat.c`) and
+aixemu passes AIX handlers a zeroed context (`aixemu/proc.c`).
 
 ## The question
 
@@ -111,36 +113,45 @@ interface facts only). Mapping Wine's host requirements onto that surface:
 
 | Wine needs | AIX `/unix` surface | State in this stack |
 |---|---|---|
-| Memory mapping | `mmap`/`munmap`/`mprotect`/`madvise` | present; implemented in aixemu |
+| Memory mapping | `mmap`/`munmap`/`mprotect`/`madvise` | present; `mmap`/`munmap`/`mprotect` forward to the host in aixemu, `madvise` is a no-op stub |
 | Process creation | `kfork`, `execve` | present; implemented (WinePS4 shows the spawn-broker cost when absent) |
 | Threads | `thread_create`/`thread_setstate` | present; aixlibc's libpthreads builds on them |
-| Signals with context | `sigaction`, `sigaltstack`, `sigwaitinfo`/`sigqueue` | present at call level; **real fault-context delivery was the gap — closed by M4** |
-| Dynamic loading of host objects | `dlopen`/`dlsym` (and `kload`/`kloadquery`) | **was the gap — closed by M2** (mini-loader) |
+| Signals with context | `sigaction`, `sigaltstack`, `sigwaitinfo`/`sigqueue` | present at call level; **real fault-context delivery is the gap, addressed by M4 (PR #6, pending merge); this tree passes a zeroed context** |
+| Dynamic loading of host objects | `dlopen`/`dlsym` (and `kload`/`kloadquery`) | **is the gap, addressed by M2 (mini-loader; PR #4, pending merge); this tree still has the stubs** |
 | IPC / synchronization | `socketpair`, `kill`, SysV `shm*` | `socketpair` implemented; `shm*` coverage not exhaustively checked |
 | Host object format | XCOFF user objects | the boundary is names + calling conventions, not format; Wine's host side has never been built for anything but ELF/Mach-O |
 
-Two AIX signal-model quirks matter to Wine specifically: signal handlers are
-maintained at **process** level (any thread can change them; IBM strongly
-recommends `sigwait` over `sigaction` in multithreaded code), and **no pthread
-routines may be called from a signal handler** (deadlock risk). Both conflict
-with Wine's per-thread signal-to-exception model as it works on Linux.
+The AIX documentation describes two signal-model rules for threaded programs.
+Signal handlers are maintained at **process** level (any thread can change
+them; IBM strongly recommends `sigwait` over `sigaction` in multithreaded
+code). That alone is not a conflict: Linux dispositions are process-wide too,
+and Wine copes because a synchronous fault is delivered to the thread that
+caused it. That AIX also delivers a synchronous fault to the faulting thread
+is *(assumed)*, not VM-checked. The specific concern is the second rule:
+**no pthread routines may be called from a signal handler** (deadlock risk)
+*(assumed: documented, not VM-checked)*. Wine's fault handlers run real work
+on the faulting thread (building the exception record and context, and
+dispatching to Windows handlers that may take locks), so a strict reading
+of that rule conflicts with Wine's signal-to-exception model as it works on
+Linux.
 
 The research's conclusion on the boundary: it maps onto Wine's requirements
 *mostly* cleanly. The two real gaps — `dlopen` of host objects, and signal
-delivery with real fault context — were addressed by this project's M2 (the
+delivery with real fault context — are addressed by this project's M2 (the
 aixlibc mini-loader: one implementation running on both real AIX and aixemu,
 VM-verified against the public loader contracts; PR #4) and M4 (real ucontext
 fill from the fault frame, AIX `si_code`/`siginfo`, default death by signal;
-PR #6). What remains are not kernel-call boundaries at all (next section).
+PR #6). Both PRs are pending merge, so this tree does not have those fixes
+yet. What remains are not kernel-call boundaries at all (next section).
 
 ## Feasibility routes — all hard-blocked
 
 **Route A: Wine ported natively to AIX** (real AIX, or as an `aixemu` guest).
 Precedent: Wine has upstream PPC64 code (ppc64le Linux, from Wine 6.2) and has
 been ported to genuinely odd hosts. Blockers, all factual: (1) Wine's Unix
-side must be built for AIX/XCOFF — no precedent anywhere; (2) the AIX signal
-model (process-level handlers, no pthreads in handlers) vs Wine's
-signal-based exceptions; (3) TLS/TEB base-register support for PE code;
+side must be built for AIX/XCOFF — no precedent anywhere; (2) the AIX
+rule against pthread routines in signal handlers vs Wine's signal-based
+exceptions; (3) TLS/TEB base-register support for PE code;
 (4) address-space control (fixed mappings, low-4G, W^X, page size) —
 unverified on AIX; (5) the XCOFF host-format question. On real AIX this is a
 multi-year research port with no prior art; as an aixemu guest the kernel
@@ -181,11 +192,11 @@ remaining blockers first.
 **Wine-for-AIX is recorded as a completed research outcome, not a build
 milestone.** Rationale:
 
-1. No prior art exists for Wine on AIX in any findable source (absence of
+1. No prior art was found for Wine on AIX in any searched source (absence of
    evidence, stated as such).
-2. The remaining blockers — the AIX process-level signal model vs Wine's
-   per-thread exception model, the unverified address-space assumptions
-   (fixed low-4G mappings, W^X, page size), and the XCOFF-vs-ELF host-format
+2. The remaining blockers — the AIX rule against pthread routines in signal
+   handlers vs Wine's per-thread exception model, the unverified
+   address-space assumptions (fixed low-4G mappings, W^X, page size), and the XCOFF-vs-ELF host-format
    question — exceed what an AIX host provides without a major porting effort.
 3. Every route is hard-blocked on something that does not exist: a native
    Wine build for XCOFF; an AIX-host x86 emulator; a DOSBox port.
@@ -201,12 +212,12 @@ from facts, not from a blank page.
   exist at the documented kernel-call level.
 - The two real gaps the boundary analysis identified — `dlopen` of host
   objects, and signal delivery with real fault context — are exactly the gaps
-  this project closed in M2 (loader; PR #4) and M4 (signal delivery; PR #6).
-  The research and those milestones converged on the same surface; the table
-  above reflects the post-M2/M4 state.
+  this project addresses in M2 (loader; PR #4) and M4 (signal delivery;
+  PR #6), both pending merge. The research and those milestones converged on
+  the same surface; the table above marks what this tree has today.
 - Wine's port-requirement evidence (WinePS4, Hurd, Haiku, OpenBSD) is a useful
   checklist for any future exotic-host work — including for this project's own
-  remaining aixemu gaps, which M4 partially closed.
+  remaining aixemu gaps, which M4 (pending merge) partially closes.
 
 ## Open and uncertain items (honesty record)
 
@@ -223,9 +234,9 @@ from facts, not from a blank page.
 - **AIX 7.2's `sigaction` documentation** lists only `SA_ONSTACK`/
   `SA_OLDSTYLE`/`SA_NOCLDSTOP`, while this project's VM-verified records show
   `sa_sigaction` and `siginfo_t` working — the `SA_SIGINFO` delivery path was
-  VM-verified in M4 (probe ksigctx), and the 64-byte `siginfo_t` layout
-  (`si_signo`@0, `si_errno`@4, `si_code`@8, `si_pid`@12, `si_uid`@16,
-  `si_status`@20) is recorded in `docs/abi/aixemu.md`. The VM-verified record
+  VM-verified in M4 (probe ksigctx, in PR #6, pending merge), and the
+  64-byte `siginfo_t` layout (`si_signo`@0, `si_errno`@4, `si_code`@8,
+  `si_pid`@12, `si_uid`@16, `si_status`@20) is recorded in `docs/abi/aixemu.md`. The VM-verified record
   wins; the doc discrepancy is noted, not resolved.
 - **Address-space assumptions** (fixed low-4G reservations,
   KUSER_SHARED_DATA-style fixed mappings, W^X page flipping, `MAP_FIXED`

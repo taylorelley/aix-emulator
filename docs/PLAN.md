@@ -54,9 +54,11 @@ checks (VM tests optional/manual), licence review of committed facts.
   follow-up, ruled do-not-chase). Details: the M5 phase note in
   `32bit:docs/PLAN.md`.
 - **"Wine for AIX" research: done (M6)** — decision: not feasible as a build
-  milestone (no prior art; every route hard-blocked). The research confirmed
+  milestone (no prior art found; every route hard-blocked). The research confirmed
   the `/unix` boundary is largely adequate for a Wine-like layer; the two real
-  gaps (dlopen, signal context) were addressed by M2/M4. Routes, blockers and
+  gaps (dlopen, signal context) are addressed by M2 (PR #4) and M4 (PR #6),
+  both pending merge; this tree still has the `dlopen` stub and the zeroed
+  signal context until they land. Routes, blockers and
   open items: `docs/WINE-FOR-AIX.md`.
 
 ## To-do

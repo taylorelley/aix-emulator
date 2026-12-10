@@ -456,9 +456,15 @@ IBM's `libcrypt.a(shr_64.o)` exports eight names (XCOFF loader section, AIX
 `_valid_crypted`, `crypt`, `crypt_r`, `max_pw_passlen`, `getpass_auto`. Six of
 those eight — `crypt`, `crypt_r`, `salt_len`, `max_history_size`,
 `encrypted_pw_passlen`, `max_pw_passlen` — are **also** exported by
-`libc.a(shr_64.o)` on AIX (IBM's own libc.a carries the same six), and our
-`libc.a` already provides and implements them. Only `_valid_crypted` and
-`getpass_auto` are libcrypt-only (absent from IBM's libc.a entirely).
+`libc.a(shr_64.o)` on AIX (IBM's own libc.a carries the same six), so they
+belong to `libc.a`. Our open `libc.a` implements `crypt` and `crypt_r` (musl's
+`src/crypt`). It does **not** yet implement the four password-policy names
+`salt_len`, `max_history_size`, `encrypted_pw_passlen` and `max_pw_passlen`:
+a program links against them (the sysroot `libc.a` stub exports them) but they
+are unresolved at run time under aixlibc, and `libc/build.sh` lists them in
+`build/libc/missing`. Their contracts are not yet established, so they are an
+open parity gap. Only `_valid_crypted` and `getpass_auto` are libcrypt-only
+(absent from IBM's libc.a entirely).
 
 Our `sysroot/libs/libcrypt.a` therefore exports **only the two libcrypt-only
 names** (`_valid_crypted`, `getpass_auto`, class `DS`) as link-only stubs.

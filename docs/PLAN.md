@@ -125,9 +125,10 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] Hide declarations that AIX lacks (undeclare: compile error, as on AIX)
 - [ ] More libraries: libcrypt **done** (M7-a Task 4 — `libcrypt.a` remainder
       archive; crypt/crypt_r/salt_len/max_history_size/encrypted_pw_passlen/
-      max_pw_passlen are already in libc.a, exactly as on AIX, so the archive
-      exports only the two libcrypt-only names `_valid_crypted`/`getpass_auto`;
-      docs/abi/aixlibc.md). libdl/`dlopen`: dl* is in libc.a, dlopen is M2.
+      max_pw_passlen belong to libc.a, as on AIX, so the archive exports only
+      the two libcrypt-only names `_valid_crypted`/`getpass_auto`;
+      docs/abi/aixlibc.md). The open libc.a implements crypt/crypt_r; the four
+      password-policy names are still a parity gap (in build/libc/missing). libdl/`dlopen`: dl* is in libc.a, dlopen is M2.
       librt: a dangling symlink in the AIX reference (non-item). libiconv:
       built. Remaining: libodm, libperfstat; extend `mkref.sh` filesets.
 - [x] Complete libc.a from the installed VM (vm/fetch-ref.sh): 8 shared and

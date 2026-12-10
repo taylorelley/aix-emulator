@@ -48,6 +48,7 @@ static inline long lsys(long n, long a, long b, long c, long d, long e, long f)
 #define lsys2(n, a, b) lsys(n, (long)(a), (long)(b), 0, 0, 0, 0)
 #define lsys3(n, a, b, c) lsys(n, (long)(a), (long)(b), (long)(c), 0, 0, 0)
 #define lsys4(n, a, b, c, d) lsys(n, (long)(a), (long)(b), (long)(c), (long)(d), 0, 0)
+#define lsys5(n, a, b, c, d, e) lsys(n, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), 0)
 #define lsys6(n, a, b, c, d, e, f) lsys(n, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 
 #define AT_FDCWD (-100)

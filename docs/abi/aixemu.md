@@ -85,6 +85,82 @@ libc computes `(mftb + _system_TB_config[0]) * Xint / Xfrac` ns, when
 | `incinterval(id, value, ovalue)` | `itimerstruc_t` {interval @0, value @16}, each {i64 s, i32 ns} |
 | `setuidx/setgidx(which, id)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
 | `socketpair`, `shutdown` | as Linux (ksh93 builds pipes from socket pairs) |
+| socket calls | see "Socket kernel calls" below |
+
+## Socket kernel calls
+
+Implemented over Linux syscalls (qemu-ppc64 user mode, powerpc numbers from
+the staged musl headers): `socket` `bind` `listen` `connext` `accept1`
+`ngetsockname` `ngetpeername` `setsockopt` `getsockopt` `_esend` `_erecv`
+`_esendto` `_enrecvfrom` `_esendmsg` `_enrecvmsg`, plus `socketpair`
+`shutdown` (earlier) and `getsockname` `getpeername` — libc passes those
+two through from the kernel as AIX does; treated as the n-variants
+*(assumed; the VM probes cover the n-variants only)*.
+
+- **sockaddr**: AIX is `{u8 sa_len, u8 sa_family, ...}`, Linux
+  `{u16 sa_family (big-endian), ...}`; every family is < 256 on both.
+  `AF_INET6` differs (AIX 24, Linux 10; macros.facts) and is translated in
+  the `socket` domain and in the family byte of input and output
+  addresses; `AF_UNSPEC`/`AF_UNIX`/`AF_INET` (0/1/2) are equal; other
+  families pass through untranslated.
+  Input addresses (bind/connext/sendto/sendmsg `msg_name`) are converted
+  into a stack copy — the caller's buffer is not modified; output addresses
+  (accept1/ngetsockname/ngetpeername/recvfrom/recvmsg) get the `sa_len`
+  byte restored to the actual length (BSD convention; VM probe: len=16
+  in/out). Output writes stay within the caller's length (a zero-length
+  buffer is not touched). A `sockaddr_un` addrlen is capped to Linux's
+  110 bytes (Linux rejects a larger one with EINVAL; an AIX `sockaddr_un`
+  is 1025).
+- **msghdr**: the layouts DIFFER. AIX is 48 bytes (msg_iovlen `int` at
+  +24, msg_controllen `unsigned` at +40, msg_flags `int` at +44); the
+  kernel/qemu struct is 56 bytes (msg_iovlen 8 bytes at +24,
+  msg_controllen 8 bytes at +40, msg_flags at +48 — proven by musl's
+  `__pad1`/`__pad2` split with sendmsg.c zeroing the pads, and by qemu's
+  `target_msghdr`). Passing the AIX struct through would make the kernel
+  read `(controllen<<32)|flags` as msg_controllen and write msg_flags 4
+  bytes past the struct (observed: SIGSEGV). aixemu converts: it
+  zero-extends iovlen/controllen, moves flags +44→+48, and after recvmsg
+  copies namelen/controllen/flags back to the AIX offsets. Control
+  messages beyond this plumbing are out of scope: SCM_RIGHTS is untested,
+  an AIX cmsghdr is 12 bytes vs qemu's 16-byte target_cmsghdr, and qemu
+  skips cmsg conversion below 16 bytes.
+- `_ensendmsg` and `_erecvmsg` are imported by AIX's libc but are not in
+  kernel.h (our libc never binds them); unimplemented — not a gap.
+- **options**: AIX `SO_*` numbers differ from Linux (sysroot `sys/socket.h`
+  AIX-marked values); aixemu translates them to the powerpc64 numbers
+  (`SO_REUSEADDR` 4→2, `SO_KEEPALIVE` 8→9, `SO_TYPE` 4104→3, `SO_ERROR`
+  4103→4, `SO_RCVTIMEO` 4102→18, `SO_TIMESTAMPNS` 4106→35, ...; powerpc64
+  differs from generic Linux for `SO_RCVLOWAT`..`SO_SNDTIMEO`, 16-19).
+  `SOL_SOCKET` is 0xffff on AIX, 1 on Linux; the `IPPROTO_*` levels are
+  identical, and only `SOL_SOCKET` options are translated (protocol-level
+  options such as `TCP_MAXSEG` 2 pass through). Unknown options pass
+  through. A `SO_ERROR` read-back is an errno and is translated to the AIX
+  value. `getsockopt` read-backs follow
+  Linux semantics (the set value); the real AIX kernel returned the option
+  number for some (VM probe: `SO_REUSEADDR` val=4, `SO_KEEPALIVE` val=8) —
+  recorded, not chased. Value layouts pass through: `struct timeval` is the
+  same on both, and so is `struct linger` (2×int; typedefs.facts: size 8,
+  align 4).
+- **flags**: `MSG_OOB`/`MSG_PEEK`/`MSG_DONTROUTE` (1/2/4) are equal; the
+  others differ (AIX → Linux, macros.facts vs musl `sys/socket.h`):
+  `MSG_EOR` 8→0x80, `MSG_TRUNC` 16→0x20, `MSG_CTRUNC` 32→0x8,
+  `MSG_WAITALL` 64→0x100, `MSG_NOSIGNAL` 256→0x4000, `MSG_WAITFORONE`
+  512→0x10000. aixemu translates input flags on every send/recv call and
+  `msg_flags` back after `_enrecvmsg`. Unlisted AIX input bits pass
+  through unchanged; unlisted Linux output bits are dropped.
+- **`_enrecvfrom` sender address**: the real AIX kernel did NOT fill it
+  (VM probe: `*fromlen` stayed 0), and Linux TCP `recvmsg` does not either
+  (`msg_namelen` stays 0; measured on kernel 6.14, both ends of a connected
+  pair; UDP is filled by the kernel). aixemu fills it POSIX-style via a
+  getpeername fallback when the kernel left it empty.
+- **errno**: failures translate the Linux errno to the AIX value with the
+  same mapping as every other kernel call (`kret` → `aix_errno_of`, built
+  from the macros.facts header values: ECONNREFUSED 79, ENOTCONN 76,
+  EADDRINUSE 67, ETIMEDOUT 78, EALREADY 56, EINPROGRESS 55, ...). VM
+  observation on record: connect to a closed loopback port returned errno
+  78 (ETIMEDOUT) twice on real AIX, where Linux returns ECONNREFUSED —
+  provenance unresolved (genuine AIX TCP behaviour vs qemu artifact); the
+  header mapping is kept.
 
 `siginfo_t` (64 bytes): `si_signo` 0, `si_errno` 4, `si_code` 8, `si_pid` 12,
 `si_uid` 16, `si_status` 20. AIX signal numbers: sysroot/abi/macros.facts.

@@ -17,8 +17,12 @@ int trace;
 static int strict;
 
 /* ---------------------------------------------------------------- errno */
-static int aix_errno_of(long linux_errno)
+int aix_errno_of(long linux_errno)
 {
+	/* VM observation (2026-12-09, vm-probe-evidence.md corrected entry):
+	 * connect-to-closed-loopback-port returned errno 78 (ETIMEDOUT) twice
+	 * on real AIX, where Linux returns ECONNREFUSED; provenance unresolved.
+	 * The header mapping is kept: Linux ECONNREFUSED 111 -> AIX 79. */
 	static const u8 map[][2] = {
 		{35, 45}, {36, 86}, {37, 49}, {38, 109}, {39, 17}, {40, 85}, {42, 35}, {43, 36},
 		{61, 122}, {62, 119}, {71, 121}, {75, 127}, {84, 116}, {88, 57}, {89, 58}, {90, 59},
@@ -257,6 +261,10 @@ static u64 stub_for(const char *name)
 			sfn[i] = kimpls[k].fn;
 	extern const struct kimpl aixemu_kimpls_ext[];
 	for (const struct kimpl *k = aixemu_kimpls_ext; !sfn[i] && k->name; k++)
+		if (!strcmp(k->name, name))
+			sfn[i] = k->fn;
+	extern const struct kimpl aixemu_kimpls_sock[];
+	for (const struct kimpl *k = aixemu_kimpls_sock; !sfn[i] && k->name; k++)
 		if (!strcmp(k->name, name))
 			sfn[i] = k->fn;
 	return (u64)sdesc[i];

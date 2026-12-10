@@ -35,8 +35,11 @@
  *   +0x08         offset of the init entry (0: none)
  *   +0x0C         offset of the fini entry (0: none)
  *   +0x10         entry size, 0x10 (always written — the scan signature)
+ *   +0x14         0 (pad)
  *   entry         {u64 function-descriptor address — relocated at load
- *                  (R_POS 64); u32 name offset; u32 flags}
+ *                  (R_POS 64); u32 name offset; u32 flags (0)}
+ *   The generator always places init at 0x18 and fini at 0x38, and the
+ *   NUL-terminated names from 0x58.
  * The table is recorded as a LOCAL data symbol __rtinit in the program
  * image's loader section (not exported).
  *
@@ -57,9 +60,13 @@
  * declaration would truncate the 64-bit break to int; observed
  * 2026-12-09). A candidate must carry the +0x10 signature, sane entry
  * offsets, and descriptor addresses inside the same range, so
- * unrelated data does not match. The first match wins; a program
- * without a table (the IBM-linked fsck64/logredo64, ls, ksh93, make —
- * measured: no __rtinit) finds nothing and both hooks are no-ops.
+ * unrelated data does not match. This is still a heuristic, not loader
+ * metadata (none exists on this branch): the guards in entry_ok make a
+ * false match fail closed (no call) unless it carries a plausible name
+ * and a descriptor whose code word points into the text segment. The
+ * first match wins; a program without a table (the IBM-linked
+ * fsck64/logredo64, ls, ksh93, make — measured: no __rtinit) finds
+ * nothing and both hooks are no-ops.
  *
  * Loader integration *(assumed)*: when the M2 mini-loader merges, it
  * can register each loaded module's table (or share this scan) so
@@ -104,17 +111,33 @@ static uintptr_t scan_end(void)
 	return end > XCOFF_DATA_BASE ? end : 0;
 }
 
-/* An entry offset must sit after the 0x18-byte header, be 8-aligned and
- * small, and its descriptor (when present) must be a live address in the
- * window — the false-positive guards of the scan. */
-static int entry_ok(const unsigned char *t, uintptr_t end, uint32_t off)
+/* An entry must sit where the binutils generator puts it (init 0x18,
+ * fini 0x38), with a zero flags word, its name at or after 0x58 as a
+ * short NUL-terminated string inside the window, and a descriptor in the
+ * window whose code word is a nonzero address below the data base (the
+ * text segment). These are the false-positive guards of the scan: data
+ * that merely looks like a header cannot send run_entry to address 0. */
+static int entry_ok(const unsigned char *t, uintptr_t end, uint32_t off,
+                    uint32_t want)
 {
-	if (!off || off < 0x18 || (off & 7) || off > 0x1000)
+	if (off != want || (uintptr_t)t + off + 0x20 > end)
 		return 0;
-	if ((uintptr_t)t + off + 8 > end)
+	if (be32(t + off + 12)) /* flags */
+		return 0;
+	uint32_t name = be32(t + off + 8);
+	if (name < 0x58 || name > 0x1000)
+		return 0;
+	const unsigned char *n = t + name;
+	uint32_t k = 0;
+	while ((uintptr_t)(n + k) < end && k < 256 && n[k] >= 0x20 && n[k] < 0x7f)
+		k++;
+	if (!k || (uintptr_t)(n + k) >= end || n[k])
 		return 0;
 	uint64_t desc = be64(t + off);
-	return desc && !(desc & 7) && desc >= XCOFF_DATA_BASE && desc < end;
+	if (!desc || (desc & 7) || desc < XCOFF_DATA_BASE || desc + 8 > end)
+		return 0;
+	uint64_t code = be64((const void *)(uintptr_t)desc);
+	return code && !(code & 3) && code < XCOFF_DATA_BASE;
 }
 
 /* Find the program's __rtinit table by scanning its data segment. */
@@ -126,13 +149,15 @@ static const unsigned char *find_rtinit(void)
 	for (uintptr_t p = XCOFF_DATA_BASE; p + 0x18 <= end; p += 8) {
 		if (be32(p + 0x10) != 0x10) /* the entry-size field: signature */
 			continue;
+		if (be32(p) || be32(p + 0x04) || be32(p + 0x14)) /* reserved, pad */
+			continue;
 		uint32_t ioff = be32(p + 0x08);
 		uint32_t foff = be32(p + 0x0C);
 		if (!ioff && !foff)
 			continue;
-		if (ioff && !entry_ok((const unsigned char *)p, end, ioff))
+		if (ioff && !entry_ok((const unsigned char *)p, end, ioff, 0x18))
 			continue;
-		if (foff && !entry_ok((const unsigned char *)p, end, foff))
+		if (foff && !entry_ok((const unsigned char *)p, end, foff, 0x38))
 			continue;
 		return (const unsigned char *)p;
 	}

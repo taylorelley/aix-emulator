@@ -74,7 +74,10 @@ the built `shr_64.o`).
   the exec-loaded program's static ctor/dtor tables by scanning the data
   segment for the `__rtinit` signature (no loader on this branch; the
   scan contract is *(assumed)*, measured against the aixkit/binutils
-  `__rtinit` layout). Usage-analysis correction: IBM's `libc++.a` does
+  `__rtinit` layout: reserved and pad words 0, init at 0x18, fini at
+  0x38, zero flags, a printable NUL-terminated name from 0x58, and a
+  descriptor whose code word lies below the data base; anything else is
+  skipped, so a false match never calls through a zero descriptor). Usage-analysis correction: IBM's `libc++.a` does
   NOT import the hooks — the real importers are fsck64/logredo64 (their
   loader sections), and neither binary carries an `__rtinit` table (the
   hooks are startup-template members there).

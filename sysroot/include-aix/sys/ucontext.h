@@ -1,5 +1,6 @@
-/* AIX exposes the user-context interface through <sys/ucontext.h>; there is
- * no <ucontext.h> on AIX (the reference tree carries only sys/ucontext.h).
+/* AIX exposes the user-context interface through <sys/ucontext.h>; AIX ships
+ * <ucontext.h> as a thin alias for this file (guard _H_UCONTEXT), which our
+ * ucontext.h mirrors.
  *
  * ucontext_t / mcontext_t are the AIX layouts already defined in
  * <bits/signal.h> and regression-checked by sysroot/abi/sigcontext.spec

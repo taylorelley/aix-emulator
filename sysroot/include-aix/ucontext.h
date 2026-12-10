@@ -1,11 +1,11 @@
-/* AIX exposes the user-context interface through <sys/ucontext.h>; the AIX
- * reference tree has no standalone <ucontext.h>. This file is a compatibility
- * alias for the POSIX-standard include path (and for our own ABI specs, which
- * measure ucontext_t through <ucontext.h>): it simply pulls in the AIX-native
- * <sys/ucontext.h>, so there is a single source of truth for the four context
- * declarations. See sys/ucontext.h. aixkit.
+/* AIX exposes the user-context interface through <sys/ucontext.h>, and AIX
+ * itself ships <ucontext.h> as a thin alias for it (guard _H_UCONTEXT). This
+ * file mirrors AIX: it simply pulls in the AIX-native <sys/ucontext.h>, so
+ * there is a single source of truth for the four context declarations. Our ABI
+ * specs measure ucontext_t through <ucontext.h>, exactly as AIX code would.
+ * See sys/ucontext.h. aixkit.
  */
-#ifndef _UCONTEXT_H
-#define _UCONTEXT_H
+#ifndef _H_UCONTEXT
+#define _H_UCONTEXT
 #include <sys/ucontext.h>
 #endif

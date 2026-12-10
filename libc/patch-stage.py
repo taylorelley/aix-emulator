@@ -128,10 +128,17 @@ const char *__tm_to_tzname('''),
      '\treturn strncpy(name, ifr.ifr_name, IF_NAMESIZE);',
      '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
      '\t * an index->name lookup is not expressible through ifreq. Unsupported\n'
-     '\t * here (returns NULL); proposal, not measured AIX behavior. */\n'
+     '\t * here: report EOPNOTSUPP so a caller can tell "unsupported" from a\n'
+     '\t * genuine lookup failure, and return the failure value (NULL). */\n'
      '\t(void)index;\n'
      '\t(void)name;\n'
+     '\terrno = EOPNOTSUPP;\n'
      '\treturn 0;'),
+    # if_nametoindex.c (unlike if_indextoname.c) does not include <errno.h>;
+    # add it so the stub below can set errno.
+    ('src/network/if_nametoindex.c',
+     '#include <string.h>\n#include "syscall.h"',
+     '#include <string.h>\n#include <errno.h>\n#include "syscall.h"'),
     ('src/network/if_nametoindex.c',
      '\tstruct ifreq ifr;\n\tint fd, r;\n'
      '\n'
@@ -142,8 +149,10 @@ const char *__tm_to_tzname('''),
      '\treturn r < 0 ? 0 : ifr.ifr_ifindex;',
      '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
      '\t * a name->index lookup is not expressible through ifreq. Unsupported\n'
-     '\t * here (returns 0); proposal, not measured AIX behavior. */\n'
+     '\t * here: report EOPNOTSUPP so a caller can tell "unsupported" from a\n'
+     '\t * genuine lookup failure, and return the failure value (0). */\n'
      '\t(void)name;\n'
+     '\terrno = EOPNOTSUPP;\n'
      '\treturn 0;'),
     # musl's ifaddrs.h (restored inside the libc build; getifaddrs.c is the only
     # staged source that includes it) does `#define ifa_dstaddr ifa_ifu.ifu_dstaddr`

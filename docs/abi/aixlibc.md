@@ -32,6 +32,139 @@ on the AIX VM. No IBM code is reproduced. Measured layouts are in
 | `__lc_ctype`, `__lc_ctype_ptr` | `isalpha` etc. macros: `obj->mask[c]`, `obj->upper[c]`, `obj->lower[c]` for 0 ≤ c ≤ 256; `iswalpha` macros use `max_wc`, `qmask`, `qidx` | handle 24 bytes, `obj` at 0; `_LC_ctype_t` 144 bytes |
 | `__lc_charmap`, `__lc_charmap_ptr` | `MB_CUR_MAX` = `obj->cm_mb_cur_max` | `_LC_charmap_t` 160 bytes, `cm_mb_cur_max` at 104 |
 | `__setjmp` | IBM's static setjmp/longjmp stubs (below) | array of code addresses |
+| `sys_errlist`, `sys_nerr` | `sys_errlist[err]` / `err <= sys_nerr` idiom | `char *` table, 128 slots (errno 0..127); `sys_nerr` = 127, the highest valid index *(assumed)* |
+| `sys_siglist` | `sys_siglist[sig]` | `char *` table, 65 slots (signal 0..64, `_NSIG`) *(assumed)* |
+
+## Wave 1 exports (missing-exports plan, Task 0)
+
+`libc/src/aix/wave1.c` provides the three quick-win families that unblock
+15 IBM 64-bit programs (missing-exports usage analysis, wave 1): `rpmatch`,
+`sys_errlist`/`sys_nerr`/`sys_siglist` and the `_B1_load` stub. Facts:
+
+- Export classes match AIX's list (`sysroot/libs/libc.a/shr_64.o.exports`):
+  the three table symbols are `RW` data, `rpmatch` and `_B1_load` are `DS`
+  functions (verified on the built `shr_64.o`).
+- `sys_errlist`/`sys_nerr`: indexed by the AIX errno value
+  (`sysroot/abi/macros.facts`: EPERM 1 ... EOVERFLOW 127); `sys_nerr` is
+  the highest valid index, so `err <= sys_nerr` never reads past the
+  table. The strings are the public AIX/BSD ones *(assumed)* — not yet
+  recorded as measured facts; a VM probe can tighten them (the probe
+  `tests/aixemu/progs/m3wave1.c` checks EPERM/ENOENT/EINVAL/ECONNREFUSED/
+  ENOSYS). Undefined errno slots and slot 0 carry fallback strings, never
+  NULL.
+- `sys_siglist`: indexed by the AIX signal number (macros.facts: SIGHUP 1
+  ... SIGVTALRM 34), sized to the headers' `_NSIG` (65); standard BSD-style
+  strings *(assumed)*, fallback strings for undefined slots.
+- `rpmatch`: de-facto (glibc/AIX) first-character semantics *(assumed)* —
+  "y"/"Y" → 1, "n"/"N" → 0, anything else (including NULL and "") → -1.
+- `_B1_load`: undocumented internal (the batch/cron job loader imported by
+  at/atq/atrm/cronadm/crontab/ipcs/ps/cron; no header declares it). TODO #4
+  allows ENOSYS stubs: it returns -1 and sets `ENOSYS` *(assumed)*.
+
+## M3 missing-exports waves 2-4 + stubs (missing-exports plan, Tasks 1-6)
+
+The branch `missing-exports` (14 commits) provided the 77 binary-imported
+names in usage order, minus the M2 loader pair and the deferred libc128
+family. The facts below are the contracts each family settled on. The
+per-wave working reports were kept outside this repository (they cite
+the IBM binaries in `private/`); the durable, checkable record is this
+section plus the probes `tests/aixemu/progs/m3*.c` and the suite
+`tests/m3/run.sh`. Export classes match AIX's list throughout (verified on
+the built `shr_64.o`).
+
+- **C++ hooks (wave 2a):** `__run_initial_ctors`/`__run_final_dtors` run
+  the exec-loaded program's static ctor/dtor tables by scanning the data
+  segment for the `__rtinit` signature (no loader on this branch; the
+  scan contract is *(assumed)*, measured against the aixkit/binutils
+  `__rtinit` layout: reserved and pad words 0, init at 0x18, fini at
+  0x38, zero flags, a printable NUL-terminated name from 0x58, and a
+  descriptor whose code word lies below the data base; anything else is
+  skipped, so a false match never calls through a zero descriptor). Usage-analysis correction: IBM's `libc++.a` does
+  NOT import the hooks — the real importers are fsck64/logredo64 (their
+  loader sections), and neither binary carries an `__rtinit` table (the
+  hooks are startup-template members there).
+- **`__x*` locale-object sweep (wave 2b):** the 32 names are thin
+  adapters over the current global locale (musl's locale/ctype model);
+  `__xopen_locale` returns the C handle for "C"/"POSIX"/NULL and NULL
+  otherwise (no locale archive on this target). Documented divergence
+  from AIX: a process opening two locales gets handle-insensitive
+  results — the current locale governs every handle (localex.c header).
+  `mbstate_t` is AIX's `char *` while musl keeps the state behind the
+  pointer — same exposure as the public mbrtowc/wcrtomb.
+- **AF\* attribute files (wave 2c):** the record-file API per IN/AFdefs.h
+  (hand-declared; the open headers do not carry it). The record format
+  is *(assumed)*: line-based records, `*` comments, whitespace-separated
+  `name=value` tokens with C escapes, NULL-name-terminated attribute
+  arrays; `_AF_rmutex` is *(assumed)* a 64-byte AIX-model pthread mutex
+  (word[1]=2 static-initialiser flag) so helper code locking it through
+  this libc's pthreads operates on a valid object.
+- **regcmp/regex (wave 3):** the SVR4/AIX regcmp dialect behind musl's
+  POSIX ERE engine (the AIX-layout `regex_t` this libc stages). The
+  mapping is *(assumed)* and probe-pinned (m3wave3): regcmp compiles the
+  concatenation of its `(char *)0`-terminated arguments; `* . [..] ^ $ +
+  {m,n}` and `( )` are operators; `(re)$n` copies the group's match to
+  regex's (n+1)th argument after the subject (output arguments are read
+  only up to the highest `$n` the pattern names, so callers that request
+  no capture may pass anything there); `?` and `|` are literals; `\c` is
+  the literal c; `]` is literal first in a class, also after `[^`. regex
+  returns a pointer just past the match and sets `__loc1` (exported data)
+  to its start, NULL for no match. The token is one malloc'd block (ERE
+  text plus the `$n` map), so `free(token)` releases it completely;
+  regex recompiles per call.
+- **aclx\* (wave 3):** ENOSYS stubs — the kernel ACL syscalls
+  (`__statxacl`/`__chxacl`/`__aclxcntl`) are imported and re-exported
+  (unix.imp) but libc has no internal declaration for them, aixemu does
+  not implement them, and the kernel ABI is undocumented here (TODO #4).
+- **Security/user-db + singletons (waves 3/4, task 6):** ENOSYS stubs
+  (-1/ENOSYS; NULL for the pointer-returning getvfs\* pair) for
+  GetUserAttrsUID, MatchAnyAuthsList, getauthdb, setauthdb, putpfileattr,
+  kleenup, clrlock, ttylock, ttylocked, naccept, setpri, getvfsbyname,
+  getvfsbytype, fshlpr_perror, invalid_reference, getuinfo, getuinfo_r,
+  getuinfox, gettimer, the 7 utmp/utmpx `_r` names, and `__loadx`
+  (M2 merge note: load/loadbind are M2's loader work). The utmp/utmpx
+  `_r` + getuinfo names have zero 64-bit usage (analysis §5.2;
+  32-bit-relevant only). `quotagroup` is NOT a stub: measured in IBM's
+  libc as a `char*` data export pointing at "system" (the default quota
+  group; qfname points at "quota").
+- **nlist64 (wave 4):** the XCOFF symbol-table reader per `<nlist.h>`
+  (private reference — the open sysroot carries no nlist.h): `struct
+  nlist64 {union{char *_n_name}, long long n_value, short n_scnum,
+  union{unsigned short _n_type}, char n_sclass, char n_numaux}` and
+  `int nlist64(const char *file, struct nlist64 *nl)` — the BSD reader:
+  the caller's array is terminated by a NULL OR empty n_name (the BSD
+  convention; both stop the walk), each named entry is looked up in the
+  file's XCOFF symbol table (32- or 64-bit), not-found entries are
+  zeroed *(assumed)*. XCOFF layout facts measured on an aixkit-built
+  object and cross-checked against aix-nm, matching binutils' open
+  format headers: XCOFF64 filehdr 24B (f_symptr u64@+8, f_nsyms u32@+20,
+  nsyms counts primary AND aux entries); XCOFF32 filehdr 20B (f_symptr
+  u32@+8, f_nsyms u32@+12); syments 18B both formats (XCOFF64: value
+  u64@+0, string-table offset u32@+8; XCOFF32: 8-byte name union@+0 —
+  inline when the first word is nonzero, else the u32 string offset at
+  +4 — value u32@+8, scnum i16@+12, type u16@+14, sclass@+16,
+  numaux@+17); the string table follows the symtab (u32 size incl.
+  itself, offsets relative to the size field); aux entries (numaux ×
+  18B) are skipped while walking. Names compare in full (a string-table
+  name must be NUL-terminated inside the table). A file that ends right
+  after its symbol table has no string table, which the format allows
+  when every name is inline; a symbol naming a string-table offset then
+  makes it a truncated file (-1, EIO) *(assumed)*.
+- **ntoa family (wave 4):** `inet_ntop6_zone`'s mapping measured from
+  IBM's implementation: `inet_ntop(AF_INET6=24)` on the sockaddr_in6
+  address at +8, plus `"%" + the decimal sin6_scope_id (u32 at +24)`
+  when nonzero. `link_ntoa`/`iso_ntoa` formats are *(assumed)* (IBM's
+  formatters are table-driven, not reconstructable): colon-separated
+  lowercase hex of the link address (after the interface name), and
+  contiguous lowercase hex of the ISO address bytes; both return static
+  buffers (the classic non-reentrant ntoa convention).
+- **Private-reference assertions (flagged — not repo-verifiable):** the
+  `sys/timers.h` mapping `#define gettimer(a,b) (getinterval(a,b))`
+  (private reference; the open sysroot carries no sys/timers.h) and
+  `<usersec.h>`'s unprototyped K&R form of putpfileattr
+  (`extern int putpfileattr();` under _NO_PROTO; the !_NO_PROTO section
+  suggests `(char *, char *, void *, int)` — unverified, so the stub
+  uses a guess-free void form). Both are interface facts read from the
+  private reference headers, recorded here per the clean-room rules.
 
 ## getc/putc macros
 

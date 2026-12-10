@@ -46,4 +46,9 @@ fi
 if [[ -x "$root/private/vm-ref/bin/ls" ]]; then
   AIXEMU_LIB="$lib" "$root/tests/aixemu/run.sh" || fail=1
 fi
+
+# M3 missing-exports suite (plan Task 7): the seven wave probes + the
+# IBM-binary load tests. The probes need only build/libc (built above);
+# the load tests skip without the private binaries.
+"$root/tests/m3/run.sh" || fail=1
 exit $fail

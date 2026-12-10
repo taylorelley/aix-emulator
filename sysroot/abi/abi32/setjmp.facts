@@ -1,0 +1,7 @@
+# 32-bit setjmp ABI facts -- M5 task 1 VM measurement.
+# AIX 7.2 TL4 SP2 32-bit probe: sizeof(jmp_buf)=256, sizeof(__MTYPE)=4.
+# Reference-header reproduction:
+#   python3 tools/abicheck.py sysroot/abi/abi32/setjmp.spec -m32 \
+#       --sysroot private/sysroot --expect sysroot/abi/abi32/setjmp.facts
+sizeof jmp_buf = 256
+alignof jmp_buf = 4

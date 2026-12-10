@@ -10,11 +10,17 @@
  * AIXEMU_STRICT=1 stops at the first unimplemented kernel call. */
 #include "sys.h"
 
-void aixemu_enter(u64 desc, long argc, char **argv, char **envp, u64 ctx, u64 init);
+/* qemu guest bases (-B) for the width dispatch. 64-bit reserves the low range
+ * so the loader can map AIX page 0 + kernel millicode (see aixemu/aixemu). */
+#define AIXEMU_GUESTBASE64 "0x100000000000"
+#define AIXEMU_GUESTBASE32 "0x10000000"
+
+void aixemu_enter(void *desc, long argc, char **argv, char **envp, void *ctx, void *init);
 void kernel_start(long argc, char **argv, char **envp, u64 data_end);
 void kernel_report(void);
 
 /* Linux ppc64 signal frame: ucontext.uc_mcontext.regs -> pt_regs. */
+#if __SIZEOF_LONG__ == 8
 static void on_fault(int sig, void *info, void *uc)
 {
 	u64 *regs = *(u64 **)((u8 *)uc + 168 + 56);
@@ -37,11 +43,83 @@ static void install_fault_handlers(void)
 		lsys4(SYS_rt_sigaction, sigs[i], act, 0, 8);
 	}
 }
+#else
+/* 32-bit: the Linux ppc ucontext/sigaction layouts differ from ppc64 and are
+ * not measured; these reporters are a debugging aid and the M5 gate programs
+ * run without faulting, so the handlers are deferred (qemu-ppc still reports
+ * fatal signals, and AIXEMU_TRACE=1 logs kernel calls). */
+static void install_fault_handlers(void) {}
+#endif
 
-long aixemu_main(u64 *sp)
+/* Read a file's first two bytes (the XCOFF magic), 0 if unreadable. */
+static int xcoff_magic(const char *path)
 {
-	long argc = (long)sp[0];
-	char **argv = (char **)&sp[1];
+	u8 hdr[2] = {0, 0};
+	long fd = lsys4(SYS_openat, AT_FDCWD, path, 0, 0);
+	if (fd < 0)
+		return 0;
+	lsys3(SYS_read, fd, hdr, 2);
+	lsys1(SYS_close, fd);
+	return hdr[0] << 8 | hdr[1];
+}
+
+/* Width dispatch (ruling 1): re-exec a guest of the OTHER width under its own
+ * emulator -- the 64-bit loader hands 32-bit (0x01DF) guests to aixemu32
+ * (qemu-ppc), the 32-bit loader hands 64-bit (0x01F7) guests to aixemu
+ * (qemu-ppc64) -- with the same --lib directories, --argv0, program and
+ * arguments. A guest matching this loader's width runs in-process. */
+static void exec_other_loader(char **pa, const char *const *dirs, char *argv0,
+			      const char *qemu, const char *loader, const char *guestbase)
+{
+	if (!qemu || !loader)
+		die("aixemu: cross-width exec needs the emulator/loader paths in the environment "
+		    "(run via aixemu/aixemu)");
+	static char lib[2048];
+	int off = 0;
+	lib[0] = 0;
+	for (int k = 0; dirs[k] && off < (int)sizeof lib - 1; k++) {
+		size_t l = strlen(dirs[k]);
+		if (off && off < (int)sizeof lib - 1)
+			lib[off++] = ':';
+		if (off + (int)l >= (int)sizeof lib)
+			break;
+		memcpy(lib + off, dirs[k], l);
+		off += (int)l;
+	}
+	lib[off] = 0;
+	int nprog = 0;
+	while (pa[nprog])
+		nprog++;
+	char **nv = xalloc(sizeof(char *) * (nprog + 10));
+	int k = 0;
+	nv[k++] = (char *)qemu;
+	nv[k++] = "-B";
+	nv[k++] = (char *)guestbase;
+	nv[k++] = (char *)loader;
+	nv[k++] = "--lib";
+	nv[k++] = lib;
+	if (argv0) {
+		nv[k++] = "--argv0";
+		nv[k++] = argv0;
+	}
+	for (int j = 0; j < nprog; j++)
+		nv[k++] = pa[j];
+	nv[k] = NULL;
+	lsys3(SYS_execve, qemu, nv, host_environ);
+	die("aixemu: exec of %s failed", pa[0]);
+}
+
+long aixemu_main(void *sp)
+{
+	/* Linux entry stack: [argc][argv[0]]...[NULL][envp]... in host words
+	 * (8 bytes at 64-bit, 4 at 32-bit). */
+#if __SIZEOF_LONG__ == 8
+	long argc = (long)((u64 *)sp)[0];
+	char **argv = (char **)&((u64 *)sp)[1];
+#else
+	long argc = (long)((u32 *)sp)[0];
+	char **argv = (char **)&((u32 *)sp)[1];
+#endif
 	host_environ = argv + argc + 1;
 
 	static const char *dirs[64];
@@ -69,6 +147,20 @@ long aixemu_main(u64 *sp)
 	dirs[nd] = NULL;
 	lib_search = dirs;
 
+	/* Width dispatch (ruling 1): a guest of the OTHER width runs under its
+	 * own emulator; a guest matching this loader's width runs in-process
+	 * below. 64-bit hands 0x01DF to aixemu32; 32-bit hands 0x01F7 to the
+	 * 64-bit loader. */
+#if __SIZEOF_LONG__ == 8
+	if (xcoff_magic(argv[i]) == 0x01DF)
+		exec_other_loader(argv + i, dirs, argv0, getenv_host("AIXEMU_QEMU32"),
+				  getenv_host("AIXEMU_LOADER32"), AIXEMU_GUESTBASE32);
+#else
+	if (xcoff_magic(argv[i]) == 0x01F7)
+		exec_other_loader(argv + i, dirs, argv0, getenv_host("AIXEMU_QEMU"),
+				  getenv_host("AIXEMU_LOADER"), AIXEMU_GUESTBASE64);
+#endif
+
 	install_fault_handlers();
 	kernel_setup();
 	struct module *exe = load_module(argv[i], 1);
@@ -78,6 +170,7 @@ long aixemu_main(u64 *sp)
 	extern u64 module_data_end(struct module *);
 	extern u64 exec_ctx[];
 	kernel_start(argc - i, argv + i, host_environ, module_data_end(exe));
-	aixemu_enter(module_entry(exe), argc - i, argv + i, host_environ, (u64)exec_ctx, kernel_init_routine());
+	aixemu_enter((void *)(size_t)module_entry(exe), argc - i, argv + i, host_environ,
+		     (void *)exec_ctx, (void *)(size_t)kernel_init_routine());
 	return 0;
 }

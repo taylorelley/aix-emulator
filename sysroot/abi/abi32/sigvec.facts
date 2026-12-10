@@ -1,0 +1,12 @@
+# 32-bit sigvec ABI facts -- M5 task 3 VM measurement (formalized M5 task 6).
+# AIX 7.2 TL4 SP2, 32-bit target against the reference headers
+# (private/sysroot/usr/include/sys/signal.h):
+#   python3 tools/abicheck.py sysroot/abi/abi32/sigvec.spec -m32 \
+#       --sysroot private/sysroot --expect sysroot/abi/abi32/sigvec.facts
+# struct sigvec is 12 bytes at 32-bit (handler 4, sv_mask @4, sv_flags @8);
+# the 64-bit form is 16 bytes (handler 8, sv_mask @8, sv_flags @12) and does
+# NOT transfer. libc/src/aix/compat.c asserts these.
+sizeof struct sigvec = 12
+offsetof struct sigvec sv_handler = 0
+offsetof struct sigvec sv_mask = 4
+offsetof struct sigvec sv_flags = 8

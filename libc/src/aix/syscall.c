@@ -40,8 +40,10 @@ static long ret(long r)
 #define ID_REAL 2
 #define ID_SAVED 4
 
-/* timestruc_t: {time_t tv_sec; int tv_nsec} (aixemu.md: incinterval) */
-struct tstruc { long s; int ns; int pad; };
+/* timestruc_t: {time_t tv_sec; int tv_nsec}; 16 bytes at 64-bit
+ * (aixemu.md: incinterval), 8 at 32-bit (abi32.md), so no explicit pad. */
+struct tstruc { long s; int ns; };
+_Static_assert(sizeof(struct tstruc) == (sizeof(long) == 8 ? 16 : 8), "timestruc_t");
 
 static long brk_cur;
 

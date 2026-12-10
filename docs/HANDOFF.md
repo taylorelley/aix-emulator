@@ -40,22 +40,35 @@ cat private/packages/bos.parts/bos.* > private/packages/bos
 tools/build-binutils.sh          # AIX-target binutils -> build/toolchain
 tools/build-binutils-linux.sh    # for aixemu
 tools/mksysroot.sh               # open sysroot -> build/sysroot
-tools/mkkit.sh                   # clang-based kit -> build/aixkit
-tools/build-libcxx.sh
-vm/build-qemu.sh                 # QEMU fork -> build/qemu-aix/dist (qemu-ppc64 for aixemu)
-tools/import-musl.sh             # musl 1.2.6 -> build/src
-aixemu/build.sh
+tools/import-musl.sh             # musl 1.2.6 -> build/src (libc/build.sh needs it)
 libc/build.sh                    # -> build/libc/{libc.a,libiconv.a}, build/libc/missing
+libc/build.sh --target=powerpc-ibm-aix   # 32-bit -> build/libc32/libc.a(shr.o)
+tools/mkkit.sh                   # clang-based kit -> build/aixkit
+tools/build-libcxx.sh            # libc++/libc++abi/libunwind -> build/sysroot
+vm/build-qemu.sh                 # QEMU fork -> build/qemu-aix/dist (qemu-ppc64 + qemu-ppc)
+aixemu/build.sh                  # aixemu-loader (64-bit) + aixemu32-loader (32-bit)
 ```
 
-Regression suites. All of these pass at the head of the `libpthreads`
-branch (run them under `umask 002` -- the `ls -l` check depends on it):
+**Order matters for a both-width dev kit (M5):** `tools/mkkit.sh`
+*recommends* `build/libc32/libc.a`: when it is present, mkkit installs the
+32-bit `shr.o` into the kit sysroot's `libc.a`, so both widths resolve from
+the kit. Run `libc/build.sh --target=powerpc-ibm-aix` BEFORE
+`tools/mkkit.sh` for that kit. The 32-bit member is optional, not a
+precondition: CI assembles no libc, so mkkit warns and produces a 64-bit-only
+kit when the archive is absent. `tools/check.sh`'s runtime C++ build needs libc++
+installed in `build/sysroot` — a fresh checkout must run
+`tools/build-libcxx.sh` before `tools/check.sh` (the sysroot is rebuilt
+without it by `tools/mksysroot.sh`).
+
+Regression suites. All of these pass at the head of this branch (run them
+under `umask 002` -- the `ls -l` check depends on it):
 
 | Command | Expected |
 |---|---|
-| `tools/check.sh` | all ok (ABI facts, runtime builds) |
-| `tests/aixemu/run.sh` | 7 PASS (IBM libc from `private/`) |
-| `tests/libc/run.sh` | 13 PASS (open libc; the 7 IBM-binary checks need `private/`) |
+| `tools/check.sh` | all ok (ABI facts, runtime builds; needs `tools/build-libcxx.sh` first) |
+| `tests/aixemu/run.sh` | 26 PASS (7 IBM-binary checks need `private/`; the 19 32-bit checks need the 32-bit stack — `exec32.sh` SKIPs when it is absent) |
+| `tests/libc/run.sh` | 32 PASS (6 open-libc checks + the 26 chained from `tests/aixemu/run.sh`; the 7 IBM-binary checks need `private/`) |
+| `tests/aixemu/progs/exec32.sh` | 19 PASS (the 32-bit suite: hello + k32 probes + k32priv + the 32-bit tool equivalents; SKIPs unless `vm/build-qemu.sh` + `aixemu/build.sh` + `libc/build.sh --target=powerpc-ibm-aix` + `tools/mkkit.sh` have run — it is NOT in the CI build matrix, CI builds no emulator) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is
 not in either repo. Reinstall it with `vm/README.md` and the ISOs, or copy
@@ -75,17 +88,26 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
 - **Limits:** libc is multi-threaded for the implemented pthread API (TODO
   1 below), but there is no `__thread`/TLS yet -- no
-  `pthread_setspecific`/`pthread_getspecific` -- and no 32-bit libc.
+  `pthread_setspecific`/`pthread_getspecific`. The 32-bit libc shipped in
+  M5 (TODO 6 below): `libc.a(shr.o)` builds, aixemu runs 32-bit guests, and
+  the VM-native proof loads and runs our shr.o. The measured `main`-argc
+  fidelity gap is fixed: IBM's 32-bit `echo` and `head` now produce correct
+  output under `LIBPATH`, and `cat` produces correct file output. `cat` still
+  does not exit cleanly: IBM's binary corrupts r13 before calling `exit()`,
+  which exposes the separately assumed 32-bit r13 thread-pointer contract
+  (TODO 6).
   VM session 2026-12-09: 9 of the 11 runtime tests pass on real AIX
   7.2 TL4 SP2 under our open libc via `LIBPATH` (`libc`, `ctors`,
   `threads`, `headers`, `jmp`, `math`, `int128`, `net`, `args`). The two
   failures are the documented gaps above: `cxx` (pthread_setspecific /
   pthread_getspecific -- TLS keys) and `shlib` (dlopen -- M2, TODO 3).
   `LIBPATH` applies to every exec, including the test harness's own
-  helpers: 32-bit tools (`sh`, `tail`) resolve `libc.a(shr.o)` and fail
-  against a 64-bit-only archive (loader error 0509-152), so run the
-  64-bit tests as builtins-only inline loops under `LIBPATH` (TODO 6
-  covers 32-bit).
+  helpers: 32-bit tools (`sh`, `tail`) resolve `libc.a(shr.o)` and failed
+  against the then 64-bit-only archive (loader error 0509-152), so the
+  64-bit tests ran as builtins-only inline loops under `LIBPATH`. With
+  the 32-bit archive staged, 32-bit tools now load against our shr.o
+  (TODO 6); the former argc gap is fixed, and the remaining IBM-`cat`
+  exit failure is the r13/thread-pointer item below.
 
 ## TODO, in priority order
 
@@ -227,13 +249,83 @@ on TODO 2 (sockets).
 - [ ] Optional: increase the coverage of the IBM command set under aixemu
       (run more binaries from `private/` and fix what breaks).
 
-### 6. 32-bit libc (`libc.a(shr.o)`)
+### 6. 32-bit libc (`libc.a(shr.o)`) — shipped in M5 (branch `32bit`, PR #7)
 
-- [ ] Build musl for `powerpc-ibm-aix` with 32-bit layouts. This needs a
-      32-bit sysroot ABI pass, because most layouts differ from 64-bit.
-- [ ] Needed so that 32-bit IBM tools (`echo`, `head`, `cat`) work under
-      `LIBPATH` on the VM and under aixemu, which would also need 32-bit
-      support (qemu-ppc).
+- [x] Build musl for `powerpc-ibm-aix` with 32-bit layouts. The 32-bit
+      sysroot ABI pass happened first (M5 task 0: `docs/abi/abi32.md` +
+      `sysroot/abi/abi32/*.spec` — every layout MEASURED on the VM, never
+      transferred from 64-bit), then the width-conditional headers (task 1),
+      `aix-cc -maix32` + the 32-bit crt0 + the link-width check (task 2,
+      `docs/abi/crt0-32.md`), and `libc/build.sh --target=powerpc-ibm-aix`
+      (task 3: musl `arch/powerpc` + `libc/arch/aix32/`; 827 files, 0
+      failures; `libc.a(shr.o)` = 3394 exports — the VM's 3341-name surface
+      + 45 private `__aixlibc_*` + 8 plain string names; 1688 ENOSYS + 185
+      empty stubs, *(assumed)*-marked).
+- [x] 32-bit support in aixemu (ruling 1's separate-binary route):
+      `qemu-ppc` (ppc-linux-user) + `aixemu32-loader` + width dispatch
+      (0x01DF guests exec aixemu32). The `-mcpu=604` pre-isel Book-A
+      baseline (task 5) is what makes the stack executable on qemu-ppc's
+      32-bit CPUs — facts in `docs/abi/aixemu.md` § 32-bit guests.
+- [x] The 32-bit suite: `tests/aixemu/progs/exec32.sh` (19 checks — hello +
+      the k32 probes + k32priv + the kit-built 32-bit echo/head/cat
+      equivalents), wired into `tests/aixemu/run.sh` (26 PASS). SKIPs when
+      the 32-bit stack is not built; NOT in the CI build matrix (CI builds
+      no emulator) — run it locally after the setup order above.
+- [~] **The milestone goal — 32-bit IBM tools (`echo`, `head`, `cat`) work
+      under `LIBPATH` on the VM and under aixemu — is NOT fully achieved.**
+      The former `main`-argc blocker is FIXED, but IBM `cat` still exits
+      abnormally after correct output. VM state after the fix round
+      (AIX 7.2 TL4 SP2; strict discriminator + probes below):
+      - Our shr.o LOADS and RUNS natively under `LIBPATH` — strict
+        discriminator `tests/aixemu/progs/k32priv.c` (imports
+        `__aixlibc_*` private symbols only our shr.o exports): control run
+        fails to load against IBM's shr.o (0509-136), the LIBPATH run
+        executes (exit 0). LIBPATH staging works; the run is genuinely
+        ours.
+      - The argc/register gap is fixed: the 32-bit `__mod_init` path now
+        preserves r3-r5 across initialization, and the wrapper's frame is
+        48 bytes so its LR save (40(1)) stays INSIDE it -- a 32-byte frame
+        put that store at the caller's r1+8, corrupting the caller's stack
+        (fix-round review finding; `k32stk` pins the no-write-above-the-
+        caller's-r1 invariant, `k32mipres` the sentinel-r3 contract; both
+        are wired into `exec32.sh`). Under IBM's crt0 + our shr.o `k32px`/
+        `k32regs` show `p_xargc` and `main`'s argc agreeing (4 for
+        `probe alpha beta gamma`).
+      - IBM's `echo` and `head` now produce correct output and exit 0 under
+        `LIBPATH`. IBM's `cat` produces the correct file bytes, but still
+        exits 132 (illegal instruction) after the output.
+      - Two 32-bit fidelity gaps found while proving the above are fixed:
+        the AIX `__setjmp` stub path now has a 32-bit implementation
+        (`k32sj`/`k32sjrt` cover setjmp/longjmp operations 0 and 2), and the
+        public 32-bit `fgetwc`/`getwc` wrappers restore WEOF (musl's internal
+        result passes through a 16-bit `wchar_t`, which turned -1 into
+        0xffff; `k32fw` covers the wide read/write path). The WEOF fix is a
+        known NARROW one: a valid U+FFFF character is indistinguishable from
+        the truncated WEOF in the internal 16-bit result, so it too reports
+        WEOF. The 64-bit path is unchanged (`shr_64.o` byte-identical).
+      - REMAINING BLOCKER — a DEEP follow-up, not a bounded change (measured,
+        not guessed): IBM `cat` corrupts r13 before calling `exit()`. A core
+        from the final run shows r13=3 at the 32-bit `a_crash()` instruction
+        in `exit()`: the M5-task-3 r13-as-thread-pointer assumption is FALSE
+        for IBM's 32-bit binaries. A proper fix requires deciding how 32-bit
+        libc locates the current thread when r13 is not reserved — a 32-bit
+        TP-ABI rework broader than the `__mod_init` register exit state. Do
+        not paper over it by weakening `exit()`'s recursive-exit check.
+      - Separate SMALL follow-up (does not block the file output above):
+        `catopen` finds no catalog — our
+        `nl_langinfo(_NL_LOCALE_NAME)` returns "C" even after
+        `setlocale(LC_ALL,"")` = en_US, so musl's catopen searches
+        C/C.UTF-8 and returns -1 (IBM's finds en_US/cat.cat). IBM `cat`
+        still copies the file, so this is a message-catalog fidelity gap,
+        not the exit blocker.
+      - Deferred by ruling (out of M5): 32-bit clone/threads (tstate layout
+        unmeasured; `aixemu_clone` is a clean -1 stub), full 32-bit /unix
+        export enumeration (ruling 6), in-process 32-bit route (ruling 1),
+        32-bit C++. Post-M4-integration follow-up: guest `sigaction()` is
+        musl's → ENOSYS at 32-bit (the `k_sigaction` path is unreachable
+        from a guest; M4's sibling-branch syscall.c work + a 32-bit struct
+        sigaction conversion). Pre-existing both widths: AIX real-time
+        signals (SIGRTMIN 50..57) have no `a2l_tab` mapping.
 
 ## Working notes
 

@@ -12,6 +12,7 @@
  * such as gnulib read _ptr/_base/_cnt/_flag directly on AIX).
  * Note: mkalltypes.sed needs "TYPEDEF <type> <name>;" with nothing after ';'.
  */
+#ifdef __64BIT__
 #define _Addr long
 #define _Int64 long
 #define _Reg long
@@ -59,3 +60,78 @@ STRUCT _IO_FILE { unsigned char *_ptr; unsigned char *_base; unsigned char *_buf
 TYPEDEF struct _IO_FILE FILE;
 
 TYPEDEF char * mbstate_t;
+#else
+/* 32-bit measurements: sysroot/abi/abi32/{core,alltypes}.facts.
+ * _Addr stays long: the 32-bit clang/AIX target defines __SIZE_TYPE__ as
+ * unsigned long, and size_t/ptrdiff_t must match that representation.
+ * Measured C representations (alltypes.facts compatible_p probes): off_t
+ * is a 4-byte long, but time_t/blkcnt_t are int and ino_t is unsigned
+ * int -- the same width as long yet a different C type, so they are
+ * redefined below (as is timestruc_t's tv_sec; musl's timespec/timeval
+ * take tv_sec from time_t). _Int64 stays long for musl's remaining
+ * generic typedefs (fsblkcnt_t/fsfilcnt_t measure unsigned 4-byte); the
+ * C99 64-bit integer types are redefined below as long long. _Reg stays
+ * long because AIX has no register_t and nlink_t is redefined below. */
+#define _Addr long
+#define _Int64 long
+#define _Reg long
+
+#define __BYTE_ORDER 4321
+#define __LONG_MAX 0x7fffffffL
+
+#ifndef __cplusplus
+TYPEDEF unsigned short wchar_t;
+#endif
+TYPEDEF int wint_t;
+TYPEDEF unsigned int wctype_t;
+
+TYPEDEF float float_t;
+TYPEDEF double double_t;
+
+TYPEDEF struct { long long __ll; long double __ld; } max_align_t;
+
+TYPEDEF int clock_t;
+TYPEDEF long long clockid_t;
+TYPEDEF int timer_t;
+TYPEDEF int suseconds_t;
+TYPEDEF short nlink_t;
+TYPEDEF int blksize_t;
+TYPEDEF unsigned int id_t;
+TYPEDEF unsigned char sa_family_t;
+TYPEDEF unsigned int dev_t;
+TYPEDEF unsigned int ino_t;
+TYPEDEF long off_t;
+TYPEDEF int time_t;
+TYPEDEF int blkcnt_t;
+TYPEDEF signed long long int64_t;
+TYPEDEF signed long long intmax_t;
+TYPEDEF unsigned long long uint64_t;
+TYPEDEF unsigned long long u_int64_t;
+TYPEDEF unsigned long long uintmax_t;
+
+TYPEDEF unsigned int pthread_t;
+TYPEDEF unsigned int pthread_key_t;
+TYPEDEF void * pthread_attr_t;
+TYPEDEF void * pthread_mutexattr_t;
+TYPEDEF void * pthread_condattr_t;
+TYPEDEF void * pthread_rwlockattr_t;
+TYPEDEF void * pthread_barrierattr_t;
+TYPEDEF struct { int __opaque[13]; } pthread_mutex_t;
+TYPEDEF struct { int __opaque[11]; } pthread_cond_t;
+TYPEDEF struct { int __opaque[52]; } pthread_rwlock_t;
+TYPEDEF struct { int __opaque[8]; } pthread_barrier_t;
+TYPEDEF struct { int __opaque[28]; } pthread_once_t;
+TYPEDEF struct { int __opaque[6]; } pthread_spinlock_t;
+
+TYPEDEF struct __sigset_t { unsigned int __bits[2]; } sigset_t;
+
+STRUCT _IO_FILE { unsigned char *_ptr; int _cnt; unsigned char *_base; unsigned char *_bufendp; short _flag; short _file; int __stdioid; char *__newbase; void *_lock; };
+TYPEDEF struct _IO_FILE FILE;
+
+TYPEDEF char * mbstate_t;
+
+/* Measured 32-bit AIX layout: two 4-byte fields, 8 bytes total; tv_sec is
+ * an int, not a long (alltypes.facts representation probe). */
+#define __NEED_struct_timestruc_t
+STRUCT timestruc_t { int tv_sec; int tv_nsec; };
+#endif

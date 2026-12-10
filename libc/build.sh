@@ -1,17 +1,45 @@
 #!/usr/bin/env bash
-# Build aixlibc: an open-source libc.a(shr_64.o) for 64-bit AIX, from musl
+# Build aixlibc: an open-source libc.a for AIX, from musl
 # 1.2.6 sources (MIT) compiled against the AIX-layout headers of the open
 # sysroot, with AIX-specific code in libc/src and the kernel boundary in
 # libc/src/aix/syscall.c (AIX kernel calls imported from /unix).
-#   libc/build.sh [--probe]      --probe: compile everything, list failures
+#   libc/build.sh [--probe] [--target=TRIPLE]
+#     --target=powerpc64-ibm-aix (default): build/libc/libc.a(shr_64.o)
+#     --target=powerpc-ibm-aix:             build/libc32/libc.a(shr.o)
+#         32-bit provides the FULL AIX export surface (M5 ruling 5): names
+#         musl+glue do not define and the kernel does not pass through
+#         become ENOSYS/empty stubs (docs/HANDOFF.md TODO 4), each
+#         *(assumed)*. No libiconv/libpthreads at 32-bit yet.
+#     --probe: compile everything, list failures
 set -uo pipefail
 export LC_ALL=C
 root=$(cd "$(dirname "$0")/.." && pwd)
 musl="$root/build/src/musl-1.2.6"
-out="$root/build/libc"
-stage="$out/musl"
-inc="$root/build/sysroot/usr/include"
 tc="$root/build/toolchain/bin/powerpc-ibm-aix7.2"
+target=powerpc64-ibm-aix
+for arg in "$@"; do
+  case $arg in --target=*) target=${arg#--target=} ;; esac
+done
+case $target in
+  powerpc64-ibm-aix)
+    width=64; out="$root/build/libc"
+    inc="$root/build/sysroot/usr/include"
+    archinc=(-I"$root/libc/arch/aix")
+    imp="$root/libc/unix.imp"
+    exp="$root/sysroot/libs/libc.a/shr_64.o.exports"
+    member=shr_64.o; arx=-X64; ldw=-b64
+    ;;
+  powerpc-ibm-aix)
+    width=32; out="$root/build/libc32"
+    inc="$root/build/sysroot/usr/include32"
+    archinc=(-I"$root/libc/arch/aix32" -I"$root/libc/arch/aix")
+    imp="$root/libc/unix.imp32"
+    exp="$root/sysroot/libs/libc.a/shr.o.exports"
+    member=shr.o; arx=; ldw=
+    ;;
+  *) echo "libc/build.sh: unsupported --target=$target" >&2; exit 1 ;;
+esac
+stage="$out/musl"
 [[ -d "$musl/src" ]] || { echo "run tools/import-musl.sh first" >&2; exit 1; }
 [[ -d "$inc" ]] || { echo "run tools/mksysroot.sh first" >&2; exit 1; }
 
@@ -41,12 +69,20 @@ sed -n 's/^[FVO](\([^,]*, \)\{0,1\}\([A-Za-z_0-9]*\),.*/\2/p; s/^R(\(.*\))$/\1/p
   | sed 's/.*/#define & __m_&/' > "$out/rename.h"
 python3 -I "$root/libc/patch-stage.py" "$stage" "$out/rename.h"
 
-cflags=(--target=powerpc64-ibm-aix -std=c99 -nostdinc -ffreestanding -fno-builtin
+cflags=(--target="$target" -std=c99 -nostdinc -ffreestanding -fno-builtin
         -fno-common -O2 -D_XOPEN_SOURCE=700 -D__aixlibc__
         -Wno-everything
-        -I"$root/libc/arch/aix" -I"$root/libc/src/aix" -I"$out" -include "$root/libc/src/aix/prelude.h" -I"$stage/src/include"
+        "${archinc[@]}" -I"$root/libc/src/aix" -I"$out" -include "$root/libc/src/aix/prelude.h" -I"$stage/src/include"
         -I"$stage/src/internal" -I"$stage/include" -idirafter "$stage/generic"
         -isystem "$(clang -print-resource-dir)/include")
+# 32-bit codegen baseline: -mcpu=604 (Book-A, pre-isel). clang's DEFAULT
+# powerpc-ibm-aix (32-bit) emits isel/isellt-family instructions (ISA 2.06+)
+# for branchless-select patterns; qemu-ppc's 32-bit CPUs (604/740/750) are
+# pre-isel Book-A and SIGILL on them (M5 task 5). -mcpu=604 lowers those
+# patterns to mr/bclr, which every Book-A core executes. The baseline changes
+# the INSTRUCTIONS, not the ABI: the export surface is unaffected. The 64-bit
+# path keeps its default (qemu-ppc64 is POWER8-class and implements isel).
+[[ $width == 32 ]] && cflags+=(-m32 -mcpu=604)
 
 # Source list: musl's, with files under libc/src overriding the same path,
 # plus libc/src/aix/*.c.
@@ -82,25 +118,36 @@ echo "compiled $(wc -l < "$out/sources") files, $fail failed (see $out/failures.
 [[ ${1:-} == --probe ]] && exit 0
 [[ $fail == 0 ]] || exit 1
 
-# clang lowers block copies/clears to the millicode names ___memmove64 and
-# ___bzero64. libc re-exports the kernel's millicode (absolute addresses) for
-# programs, so its own calls are renamed to private copies (aix/millicode.c).
-for o in "$out"/obj/*.o; do
-  if "$tc-nm" "$o" 2>/dev/null | grep -q ' U \.___\(memmove\|bzero\)64$'; then
-    "$tc-objcopy" --redefine-sym .___memmove64=.__aixlibc_memmove64 --redefine-sym ___memmove64=__aixlibc_memmove64 \
-                  --redefine-sym .___bzero64=.__aixlibc_bzero64 --redefine-sym ___bzero64=__aixlibc_bzero64 "$o"
-  fi
-done
+# clang lowers block copies/clears to the AIX millicode names (64-bit:
+# ___memmove64/___bzero64; 32-bit: the unsuffixed ___memmove/___bzero -- M5
+# survey area 2). libc re-exports the kernel's millicode (absolute addresses)
+# for programs. At 64-bit, libc's own calls are renamed to private copies
+# (aix/millicode.c). At 32-bit there is NO rename: binutils 2.47's objcopy
+# corrupts XCOFF32 objects on every rewrite (measured, M5 task 3 -- even a
+# plain copy corrupts a .data section symbol's name offset, after which ld
+# fails with "error adding symbols: no error"). The rename is not needed:
+# libc's own .___memmove/.___bzero references resolve against the kernel
+# millicode XO imports generated below -- the same way IBM's own shr.o uses
+# them (its ___memmove/___bzero XO exports ARE those imports).
+if [[ $width == 64 ]]; then
+  for o in "$out"/obj/*.o; do
+    if "$tc-nm" "$o" 2>/dev/null | grep -q ' U \.___\(memmove\|bzero\)64$'; then
+      "$tc-objcopy" --redefine-sym .___memmove64=.__aixlibc_memmove64 --redefine-sym ___memmove64=__aixlibc_memmove64 \
+                    --redefine-sym .___bzero64=.__aixlibc_bzero64 --redefine-sym ___bzero64=__aixlibc_bzero64 "$o"
+    fi
+  done
+fi
 
-# Link libc.a(shr_64.o). Exports: every name AIX's libc exports that we either
-# define or pass through from the kernel (libc/unix.imp), nothing else.
+# Link libc.a($member). Exports: every name AIX's libc exports that we either
+# define or pass through from the kernel ($imp), nothing else -- at 32-bit
+# the remainder becomes ENOSYS/empty stubs (ruling 5) instead of "missing".
 rm -f "$out/libmusl.a"
-"$tc-ar" -X64 rcs "$out/libmusl.a" "$out"/obj/*.o
-awk '!/^#/ {print $1}' "$root/libc/unix.imp" | sort -u > "$out/kernel"
-awk '{print $1}' "$root/sysroot/libs/libc.a/shr_64.o.exports" | sort -u > "$out/aix-exports"
+"$tc-ar" $arx rcs "$out/libmusl.a" "$out"/obj/*.o
+awk '!/^#/ {print $1}' "$imp" | sort -u > "$out/kernel"
+awk '!/^#/{print $1}' "$exp" | sort -u > "$out/aix-exports"
 # Kernel millicode: absolute (XO) symbols, imported at their addresses and
 # re-exported; programs import them from libc by name.
-grep ' XO ' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1}' | sort -u > "$out/xo"
+grep ' XO ' "$exp" | awk '{print $1}' | sort -u > "$out/xo"
 # Objects that define a kernel pass-through name are left out (the kernel's
 # own call is exported instead, as AIX does).
 : > "$out/linkobjs"; : > "$out/dropped"
@@ -113,24 +160,91 @@ for o in "$out"/obj/*.o; do
 done
 # Kernel functions are imported as system calls (storage class SV3264, as in
 # AIX's libc); kernel data (the UA exports, e.g. errno) as plain symbols.
-grep ' UA' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1}' | sort -u > "$out/kdata"
+grep ' UA' "$exp" | awk '{print $1}' | sort -u > "$out/kdata"
 # Millicode goes under a bare "#!": absolute imports bound to no module, as in
 # AIX's libc (AIX's loader checks an address against /unix's if one is named).
-{ echo '#!'; grep ' XO ' "$root/sysroot/libs/libc.a/shr_64.o.exports" | awk '{print $1, $3}'
+{ echo '#!'; grep ' XO ' "$exp" | awk '{print $1, $3}'
   echo '#! /unix'
-  grep -v '^#' "$root/libc/unix.imp" | while read -r n; do
+  grep -v '^#' "$imp" | while read -r n; do
     if grep -qxF "$n" "$out/kdata"; then echo "$n"; else echo "$n syscall3264"; fi
   done; } > "$out/unix.imp"
 "$tc-nm" -g --defined-only -P $(cat "$out/linkobjs") 2>/dev/null | awk '{print $1}' | sort -u > "$out/defined"
 sort -u "$out/defined" "$out/kernel" "$out/xo" | comm -12 - "$out/aix-exports" > "$out/exports"
 comm -23 "$out/aix-exports" "$out/exports" > "$out/missing"
+if [[ $width == 32 ]]; then
+  # Ruling 5: the FULL 3341-name export surface. What musl+aixlibc neither
+  # defines nor passes through from the kernel becomes a stub (docs/HANDOFF.md
+  # TODO 4: "returning ENOSYS or empty results is acceptable where behaviour
+  # is undocumented"). Every stub is *(assumed)*: never confirmed against AIX.
+  stubinfo=$(python3 -I - "$exp" "$out/missing" "$out/stubs.c" <<'PY'
+import sys
+exp, missing, dst = sys.argv[1:4]
+cls = {}
+for line in open(exp, encoding='latin1'):
+    f = line.split('#', 1)[0].split()
+    if f:
+        cls[f[0]] = f[1] if len(f) > 1 else 'DS'
+names = [l.split('#', 1)[0].split() for l in open(missing)]
+names = [f[0] for f in names if f]
+out = ['/* generated by libc/build.sh (--target=powerpc-ibm-aix): (assumed)',
+       ' * ENOSYS/empty stubs for the AIX libc.a(shr.o) export surface that',
+       ' * musl+aixlibc does not provide and the kernel does not pass through',
+       ' * (M5 ruling 5; docs/HANDOFF.md TODO 4). Each is *(assumed)*: the',
+       ' * real AIX behaviour of these names was never measured. */',
+       '#include "kernel.h"',
+       '#include <errno.h>']
+nf = nd = 0
+for n in names:
+    if cls.get(n) == 'DS':
+        out.append('long %s(void) { __k_errno = ENOSYS; return -1; }' % n)
+        nf += 1
+    else:
+        out.append('char %s[64] = {0};  /* (assumed) empty placeholder */' % n)
+        nd += 1
+open(dst, 'w').write('\n'.join(out) + '\n')
+print('%d ENOSYS functions, %d empty data objects' % (nf, nd))
+PY
+) || { echo "stub generation failed" >&2; exit 1; }
+  echo "stubs ($member surface): $stubinfo"
+  clang "${cflags[@]}" -c "$out/stubs.c" -o "$out/stubs.o" 2> "$out/stubs.log" \
+    || { echo "FAIL stubs"; cat "$out/stubs.log"; exit 1; }
+  echo "$out/stubs.o" >> "$out/linkobjs"
+  "$tc-nm" -g --defined-only -P $(cat "$out/linkobjs") 2>/dev/null | awk '{print $1}' | sort -u > "$out/defined"
+  sort -u "$out/defined" "$out/kernel" "$out/xo" | comm -12 - "$out/aix-exports" > "$out/exports"
+  comm -23 "$out/aix-exports" "$out/exports" > "$out/missing"
+fi
 cat "$root/libc/private.exports" >> "$out/exports"
-"$tc-ld" -b64 -bM:SRE -bnoentry -blibpath:/usr/lib:/lib -bI:"$out/unix.imp" -bE:"$out/exports" \
-  -o "$out/shr_64.o" $(cat "$out/linkobjs") "$root/build/sysroot/usr/lib/libgcc.a" 2> "$out/link.log" \
+# 64-bit: libgcc.a (compiler-rt builtins) satisfies the objects' builtin
+# references. 32-bit: the sysroot libgcc.a is 64-bit-only (built with
+# --target=powerpc64-ibm-aix), and 32-bit objects reference the 64-bit
+# division builtins (musl's strftime, the clock code: __divdi3/__moddi3/
+# __udivdi3, which pull in __udivmoddi4). Compile those four from the same
+# compiler-rt sources (Apache-2.0 WITH LLVM-exception) at 32-bit and link
+# them into shr.o; they stay internal (not in the export list), as builtins
+# are at 64-bit. A 32-bit PROGRAM referencing these still needs a 32-bit
+# libgcc (M5 follow-up; the kit's libgcc.a is 64-bit-only).
+libs=("$root/build/sysroot/usr/lib/libgcc.a")
+if [[ $width == 32 ]]; then
+  crt=""
+  for d in "$root"/build/src/compiler-rt-*.src/lib/builtins; do
+    [[ -d "$d" ]] && crt="$d" && break
+  done
+  [[ -n "$crt" ]] || { echo "run tools/build-compiler-rt.sh first (32-bit builtins)" >&2; exit 1; }
+  libs=()
+  for b in divdi3 moddi3 udivdi3 udivmoddi4; do
+    clang --target="$target" -m32 -O2 -fno-builtin -isysroot "$root/build/sysroot" \
+      -w -DCOMPILER_RT_HAS_FLOAT16=0 -c "$crt/$b.c" -o "$out/builtin_$b.o" \
+      || { echo "FAIL builtin $b"; exit 1; }
+    libs+=("$out/builtin_$b.o")
+  done
+fi
+"$tc-ld" $ldw -bM:SRE -bnoentry -blibpath:/usr/lib:/lib -bI:"$out/unix.imp" -bE:"$out/exports" \
+  -o "$out/$member" $(cat "$out/linkobjs") "${libs[@]}" 2> "$out/link.log" \
   || { cat "$out/link.log"; exit 1; }
 rm -f "$out/libc.a"
-"$tc-ar" -X64 rc "$out/libc.a" "$out/shr_64.o" || exit 1
+"$tc-ar" $arx rc "$out/libc.a" "$out/$member" || exit 1
 
+if [[ $width == 64 ]]; then
 # libiconv.a(shr4_64.o): iconv_open/iconv/iconv_close over libc's iconv.
 clang "${cflags[@]}" -c "$root/libc/iconv/shr4_64.c" -o "$out/iconv.o" || exit 1
 printf '#! libc.a(shr_64.o)\n__aixlibc_iconv_open\n__aixlibc_iconv\n__aixlibc_iconv_close\n' > "$out/iconv.imp"
@@ -160,5 +274,8 @@ printf '__pth_init\n__pthread\n__n_pthreads\n__multi_threaded\n' >> "$out/pthrea
 "$tc-ld" -b64 -bM:SRE -bnoentry -bI:"$out/pthread.imp" -bE:"$out/pthread.exp" -o "$out/shr_xpg5_64.o" "$out/pthread.o" || exit 1
 rm -f "$out/libpthreads.a"
 "$tc-ar" -X64 rc "$out/libpthreads.a" "$out/shr_xpg5_64.o" || exit 1
+else
+  echo "libiconv.a/libpthreads.a: 64-bit only for now (M5 task 3: 32-bit builds libc.a($member) only)"
+fi
 
-echo "libc.a(shr_64.o): $(wc -l < "$out/exports") exports, $(wc -l < "$out/missing") of AIX's not provided yet"
+echo "libc.a($member): $(wc -l < "$out/exports") exports, $(wc -l < "$out/missing") of AIX's not provided yet"

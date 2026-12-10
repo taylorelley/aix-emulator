@@ -1,0 +1,6 @@
+#! /unix
+kread syscall3264
+kwrite syscall3264
+kwritev syscall3264
+kreadv syscall3264
+kopen syscall3264

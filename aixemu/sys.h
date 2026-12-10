@@ -2,8 +2,19 @@
 #ifndef AIXEMU_SYS_H
 #define AIXEMU_SYS_H
 
+/* u64/i64 are 64-bit quantities (guest addresses, XCOFF64 fields, file offsets)
+ * regardless of the host word size, so they must not ride on `long` (which is
+ * 32-bit in a 32-bit build). On a 64-bit host `long` is already 64-bit and is
+ * kept verbatim, so the ppc64 build is unchanged; a 32-bit build falls back to
+ * `long long`. This keeps the loader source width-neutral (it compiles at both
+ * widths -- the 32-bit emulator binary itself is a later task). */
+#if __SIZEOF_LONG__ == 8
 typedef unsigned long u64;
 typedef long i64;
+#else
+typedef unsigned long long u64;
+typedef long long i64;
+#endif
 typedef unsigned int u32;
 typedef int i32;
 typedef unsigned short u16;
@@ -18,7 +29,7 @@ enum {
 	SYS_lseek = 19, SYS_getpid = 20, SYS_getuid = 24, SYS_kill = 37, SYS_dup = 41, SYS_brk = 45,
 	SYS_getgid = 47, SYS_geteuid = 49, SYS_getegid = 50, SYS_ioctl = 54, SYS_fcntl = 55,
 	SYS_umask = 60, SYS_getppid = 64, SYS_gettimeofday = 78, SYS_mmap = 90, SYS_munmap = 91,
-	SYS_fstat = 108, SYS_wait4 = 114, SYS_uname = 122, SYS_mprotect = 125, SYS_readv = 145,
+	SYS_fstat = 108, SYS_fstat64 = 197, SYS_wait4 = 114, SYS_uname = 122, SYS_mprotect = 125, SYS_readv = 145,
 	SYS_writev = 146, SYS_sched_yield = 158, SYS_nanosleep = 162, SYS_poll = 167,
 	SYS_rt_sigaction = 173, SYS_rt_sigprocmask = 174, SYS_pread64 = 179, SYS_pwrite64 = 180,
 	SYS_getcwd = 182, SYS_getdents64 = 202, SYS_gettid = 207, SYS_exit_group = 234,
@@ -89,4 +100,16 @@ struct module *load_module(const char *spec, int is_exe);
 u64 module_entry(struct module *);
 void module_where(u64 addr, char *buf, size_t n);
 extern const char *const *lib_search;
+/* AIX timestruc_t {time_t tv_sec; i32 tv_nsec}: 16 bytes at 64-bit
+ * (docs/abi/aixemu.md incinterval), 8 at 32-bit (docs/abi/abi32.md). Each
+ * loader runs guests of its own width, so `long` is the guest's time_t. */
+#define TS_SIZE (sizeof(long) == 8 ? 16 : 8)
+static inline i64 ts_sec(const unsigned char *p) { return *(const long *)p; }
+static inline i32 ts_nsec(const unsigned char *p) { return *(const i32 *)(p + sizeof(long)); }
+static inline void ts_put(unsigned char *p, i64 s, i32 ns)
+{
+	*(long *)p = (long)s;
+	*(i32 *)(p + sizeof(long)) = ns;
+}
+
 #endif

@@ -24,7 +24,7 @@
  * the client socket are the two ends of the connection.
  *
  * Never hangs: every receive is preceded by the matching send on the peer
- * end, so the data is already in flight / delivered on loopback (delivery
+ * end (and is skipped if that send failed), so the data is already in flight / delivered on loopback (delivery
  * completes within milliseconds; a blocking recv would not wait
  * indefinitely). sendmsg/recvmsg carry no control messages, so no ancillary
  * data path is exercised. No kernel threads; all output from main. Output is
@@ -105,6 +105,7 @@ int main(void)
 	struct sockaddr_in srv_addr, peer, from;
 	unsigned len;
 	int r, e, srv = -1, cli = -1, acc = -1;
+	long n;   /* transfer byte counts are long (the _e* returns) */
 
 	/* ---- setup: loopback TCP connected pair (cli <-> acc) ---- */
 	srv = k_socket(AF_INET, SOCK_STREAM, 0);
@@ -161,42 +162,48 @@ int main(void)
 	}
 
 	/* ---- _esend / _erecv: the plain send/recv pair, both directions ---- */
-	r = k_esend(cli, "ping", 4, 0);
+	n = k_esend(cli, "ping", 4, 0);
 	e = errno;
-	ck(r == 4, "_esend(cli,\"ping\"): r=%ld errno=%d", r, e);
-	{
+	ck(n == 4, "_esend(cli,\"ping\"): r=%ld errno=%d", n, e);
+	if (n == 4) {   /* no data sent: the blocking receive would hang */
 		char buf[8];
 		memset(buf, 0, sizeof buf);
-		r = k_erecv(acc, buf, sizeof buf, 0);
+		n = k_erecv(acc, buf, sizeof buf, 0);
 		e = errno;
-		ck(r == 4 && !memcmp(buf, "ping", 4), "_erecv(acc): r=%ld errno=%d data=%.4s", r, e, buf);
+		ck(n == 4 && !memcmp(buf, "ping", 4), "_erecv(acc): r=%ld errno=%d data=%.4s", n, e, buf);
 	}
-	r = k_esend(acc, "pong", 4, 0);
+	n = k_esend(acc, "pong", 4, 0);
 	e = errno;
-	ck(r == 4, "_esend(acc,\"pong\"): r=%ld errno=%d", r, e);
-	{
+	ck(n == 4, "_esend(acc,\"pong\"): r=%ld errno=%d", n, e);
+	if (n == 4) {
 		char buf[8];
 		memset(buf, 0, sizeof buf);
-		r = k_erecv(cli, buf, sizeof buf, 0);
+		n = k_erecv(cli, buf, sizeof buf, 0);
 		e = errno;
-		ck(r == 4 && !memcmp(buf, "pong", 4), "_erecv(cli): r=%ld errno=%d data=%.4s", r, e, buf);
+		ck(n == 4 && !memcmp(buf, "pong", 4), "_erecv(cli): r=%ld errno=%d data=%.4s", n, e, buf);
 	}
 
 	/* ---- _esendto / _enrecvfrom: addressed send/recv on the pair ---- */
-	r = k_esendto(cli, "to!", 3, 0, &srv_addr, sizeof srv_addr);
+	n = k_esendto(cli, "to!", 3, 0, &srv_addr, sizeof srv_addr);
 	e = errno;
-	ck(r == 3, "_esendto(cli->srv): r=%ld errno=%d", r, e);
-	{
+	ck(n == 3, "_esendto(cli->srv): r=%ld errno=%d", n, e);
+	if (n == 3) {
 		char buf[8];
 		memset(&from, 0, sizeof from);
 		len = sizeof from;
 		memset(buf, 0, sizeof buf);
-		r = k_enrecvfrom(acc, buf, sizeof buf, 0, &from, &len);
+		n = k_enrecvfrom(acc, buf, sizeof buf, 0, &from, &len);
 		e = errno;
-		ck(r == 3 && !memcmp(buf, "to!", 3) && from.sin_family == AF_INET
-		     && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK),
+		/* Connected TCP: AIX leaves from untouched and sets len=0
+		 * (docs/abi/aixlibc.md, krecvfrom); aixemu fills the peer
+		 * address. POSIX leaves it unspecified, so accept either;
+		 * sender-address filling is checked on UDP in krecvfrom. */
+		ck(n == 3 && !memcmp(buf, "to!", 3)
+		     && ((len == 0 && from.sin_family == 0)
+		         || (len == sizeof from && from.sin_family == AF_INET
+		             && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK))),
 		   "_enrecvfrom(acc): r=%ld errno=%d len=%u data=%.3s from=[%d,0x%08x,%u]",
-		   r, e, len, buf, from.sin_family, from.sin_addr.s_addr, ntohs(from.sin_port));
+		   n, e, len, buf, from.sin_family, from.sin_addr.s_addr, ntohs(from.sin_port));
 	}
 
 	/* ---- _esendmsg / _enrecvmsg: scatter-gather over iovec ---- */
@@ -212,11 +219,11 @@ int main(void)
 		memset(&mh, 0, sizeof mh);
 		mh.msg_iov = iov;
 		mh.msg_iovlen = 2;
-		r = k_esendmsg(cli, &mh, 0);
+		n = k_esendmsg(cli, &mh, 0);
 		e = errno;
-		ck(r == 7, "_esendmsg(cli, 2 iov): r=%ld errno=%d", r, e);
+		ck(n == 7, "_esendmsg(cli, 2 iov): r=%ld errno=%d", n, e);
 	}
-	{
+	if (n == 7) {
 		char ra[5], rb[5];
 		struct iovec riov[2];
 		struct msghdr mh;
@@ -229,11 +236,11 @@ int main(void)
 		memset(&mh, 0, sizeof mh);
 		mh.msg_iov = riov;
 		mh.msg_iovlen = 2;
-		r = k_enrecvmsg(acc, &mh, 0);
+		n = k_enrecvmsg(acc, &mh, 0);
 		e = errno;
-		ck(r == 7 && !memcmp(ra, "AAAA", 4) && !memcmp(rb, "BB!", 3),
+		ck(n == 7 && !memcmp(ra, "AAAA", 4) && !memcmp(rb, "BB!", 3),
 		   "_enrecvmsg(acc, 2 iov): r=%ld errno=%d flags=0x%x iov=[%.4s][%.3s]",
-		   r, e, mh.msg_flags, ra, rb);
+		   n, e, mh.msg_flags, ra, rb);
 	}
 
 done:

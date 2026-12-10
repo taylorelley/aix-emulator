@@ -15,8 +15,9 @@
  *     the kernel writes to the optval/optlen slots and which errno it
  *     returns.
  *   - a behavioural check that setsockopt actually takes effect: two binds
- *     to the same UDP port with and without SO_REUSEADDR, two TCP binds to
- *     the same port with and without SO_REUSEADDR, and with SO_REUSEPORT.
+ *     to the same port (UDP and TCP) with neither option, with
+ *     SO_REUSEADDR on both, and with SO_REUSEPORT on both; each case on
+ *     fresh sockets and a fresh port.
  *   - SO_TYPE/SO_ERROR on a UDP fd (SO_TYPE should report SOCK_DGRAM=2).
  *
  * Never hangs: every operation is synchronous; no I/O waits, no threads.
@@ -46,6 +47,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 /* Hand-declared kernel calls (asm labels); names live in ksocket.imp. */
 int k_socket(int, int, int) __asm__("socket");
@@ -94,11 +96,53 @@ static void pub_round(int fd, int opt, int setval, const char *tag)
 	printf("FACT %s public-get: r=%d errno=%d len=%u val=%d\n", tag, r, e, len, v);
 }
 
+/* One isolated reuse experiment (see the behavioural section in main). */
+static void reuse_case(int type, int opt, const char *proto, const char *what)
+{
+	struct sockaddr_in sa, bound;
+	unsigned len = sizeof bound;
+	int a = k_socket(AF_INET, type, 0);
+	int b = k_socket(AF_INET, type, 0);
+	int r, e;
+	if (a < 0 || b < 0) {
+		printf("BEHAV %s-%s: socket a=%d b=%d errno=%d\n", proto, what, a, b, errno);
+		goto out;
+	}
+	if (opt) {
+		int one = 1;
+		int ra = k_setsockopt(a, SOL_SOCKET, opt, &one, sizeof one);
+		int ea = errno;
+		int rb = k_setsockopt(b, SOL_SOCKET, opt, &one, sizeof one);
+		int eb = errno;
+		printf("BEHAV %s-set(%s): ra=%d errno=%d rb=%d errno=%d\n", proto, what, ra, ea, rb, eb);
+		if (ra || rb)
+			goto out;
+	}
+	r = k_bind(a, &sa, fill_loopback(&sa, 0));
+	e = errno;
+	printf("BEHAV %s-bind1(%s): r=%d errno=%d\n", proto, what, r, e);
+	if (r)
+		goto out;
+	memset(&bound, 0, sizeof bound);
+	r = k_ngetsockname(a, &bound, &len);
+	e = errno;
+	if (r) {
+		printf("BEHAV %s-getsockname(%s): r=%d errno=%d\n", proto, what, r, e);
+		goto out;
+	}
+	r = k_bind(b, &bound, sizeof bound);
+	e = errno;
+	printf("BEHAV %s-bind2-same-port(%s): r=%d errno=%d\n", proto, what, r, e);
+out:
+	if (a >= 0)
+		close(a);
+	if (b >= 0)
+		close(b);
+}
+
 int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
-	struct sockaddr_in sa;
-	unsigned len;
 	int r, e;
 	int tcp = -1, udp = -1;
 
@@ -293,97 +337,17 @@ int main(void)
 		printf("FACT udp-SO_ERROR: r=%d errno=%d len=%u val=%d\n", r, e, rl, v);
 	}
 
-	/* ---- behavioural: does SO_REUSEADDR actually take effect? ---- */
-	/* UDP: bind u1 to an ephemeral port, then bind u2 to the same port. */
-	{
-		int u1 = k_socket(AF_INET, SOCK_DGRAM, 0);
-		int u2 = k_socket(AF_INET, SOCK_DGRAM, 0);
-		unsigned alen = fill_loopback(&sa, 0);
-		r = k_bind(u1, &sa, alen);
-		e = errno;
-		printf("BEHAV udp-bind1(without-reuseaddr): r=%d errno=%d\n", r, e);
-		if (r == 0) {
-			struct sockaddr_in bound;
-			memset(&bound, 0, sizeof bound);
-			len = sizeof bound;
-			r = k_ngetsockname(u1, &bound, &len);
-			e = errno;
-			if (r == 0) {
-				r = k_bind(u2, &bound, sizeof bound);
-				e = errno;
-				printf("BEHAV udp-bind2-same-port(without-reuseaddr): r=%d errno=%d\n", r, e);
-				/* now with SO_REUSEADDR on both */
-				{
-					int u3 = k_socket(AF_INET, SOCK_DGRAM, 0);
-					int u4 = k_socket(AF_INET, SOCK_DGRAM, 0);
-					int one = 1;
-					k_setsockopt(u3, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-					k_setsockopt(u4, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-					r = k_bind(u3, &bound, sizeof bound);
-					e = errno;
-					printf("BEHAV udp-bind3-same-port(both-reuseaddr): r=%d errno=%d\n", r, e);
-					if (r == 0) {
-						r = k_bind(u4, &bound, sizeof bound);
-						e = errno;
-						printf("BEHAV udp-bind4-same-port(both-reuseaddr): r=%d errno=%d\n", r, e);
-					}
-					/* SO_REUSEPORT variant */
-					{
-						int u5 = k_socket(AF_INET, SOCK_DGRAM, 0);
-						int u6 = k_socket(AF_INET, SOCK_DGRAM, 0);
-						int rr3 = k_setsockopt(u5, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
-						int rr4 = k_setsockopt(u6, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
-						e = errno;
-						printf("BEHAV udp-setreuseport: r5=%d r6=%d errno=%d\n", rr3, rr4, e);
-						r = k_bind(u5, &bound, sizeof bound);
-						e = errno;
-						printf("BEHAV udp-bind5-same-port(reuseport): r=%d errno=%d\n", r, e);
-						if (r == 0) {
-							r = k_bind(u6, &bound, sizeof bound);
-							e = errno;
-							printf("BEHAV udp-bind6-same-port(reuseport): r=%d errno=%d\n", r, e);
-						}
-					}
-				}
-			}
-		}
-	}
-	/* TCP: two listeners on the same port, without / with SO_REUSEADDR. */
-	{
-		int t1 = k_socket(AF_INET, SOCK_STREAM, 0);
-		int t2 = k_socket(AF_INET, SOCK_STREAM, 0);
-		unsigned alen = fill_loopback(&sa, 0);
-		r = k_bind(t1, &sa, alen);
-		e = errno;
-		printf("BEHAV tcp-bind1(without-reuseaddr): r=%d errno=%d\n", r, e);
-		if (r == 0) {
-			struct sockaddr_in bound;
-			memset(&bound, 0, sizeof bound);
-			len = sizeof bound;
-			r = k_ngetsockname(t1, &bound, &len);
-			e = errno;
-			if (r == 0) {
-				r = k_bind(t2, &bound, sizeof bound);
-				e = errno;
-				printf("BEHAV tcp-bind2-same-port(without-reuseaddr): r=%d errno=%d\n", r, e);
-				{
-					int t3 = k_socket(AF_INET, SOCK_STREAM, 0);
-					int t4 = k_socket(AF_INET, SOCK_STREAM, 0);
-					int one = 1;
-					k_setsockopt(t3, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-					k_setsockopt(t4, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-					r = k_bind(t3, &bound, sizeof bound);
-					e = errno;
-					printf("BEHAV tcp-bind3-same-port(both-reuseaddr): r=%d errno=%d\n", r, e);
-					if (r == 0) {
-						r = k_bind(t4, &bound, sizeof bound);
-						e = errno;
-						printf("BEHAV tcp-bind4-same-port(both-reuseaddr): r=%d errno=%d\n", r, e);
-					}
-				}
-			}
-		}
-	}
+	/* ---- behavioural: do SO_REUSEADDR/SO_REUSEPORT take effect? ----
+	 * Each case is isolated: two fresh sockets, the option set (or not)
+	 * on both, the first bound to a fresh ephemeral port, the second to
+	 * the same port, then both closed. No earlier socket holds the port,
+	 * so a second-bind failure is about this case's option alone. */
+	reuse_case(SOCK_DGRAM, 0, "udp", "without-reuse");
+	reuse_case(SOCK_DGRAM, SO_REUSEADDR, "udp", "both-reuseaddr");
+	reuse_case(SOCK_DGRAM, SO_REUSEPORT, "udp", "both-reuseport");
+	reuse_case(SOCK_STREAM, 0, "tcp", "without-reuse");
+	reuse_case(SOCK_STREAM, SO_REUSEADDR, "tcp", "both-reuseaddr");
+	reuse_case(SOCK_STREAM, SO_REUSEPORT, "tcp", "both-reuseport");
 
 	printf("%s ksockopts (tcp+udp fds; see FACT/BEHAV lines above)\n",
 	       (tcp >= 0 && udp >= 0) ? "OK" : "FAIL");

@@ -84,11 +84,11 @@ struct ifaddr {
 	struct timeval ifa_lastupdate;
 };
 /* musl's `#define ifa_broadaddr/ifa_dstaddr` (-> ifa_ifu.*) are removed with
- * ifa_ifu. AIX's `#define ifa_broadaddr ifa_dstaddr` alias is deliberately NOT
- * added: musl's ifaddrs.h (restored inside the libc build for getifaddrs.c)
- * defines the same macro for struct ifaddrs, and a later net/if.h definition
- * would win and break getifaddrs.c. ifa_dstaddr is a real field here; no
- * in-tree consumer uses ifa_broadaddr on struct ifaddr. */
+ * ifa_ifu. AIX names the broadcast address through an alias of ifa_dstaddr.
+ * musl's ifaddrs.h (restored inside the libc build for getifaddrs.c) defines
+ * ifa_broadaddr for struct ifaddrs; libc/patch-stage.py #undefs this alias
+ * there before including it. */
+#define ifa_broadaddr ifa_dstaddr
 
 struct ifmap {
 	unsigned long int mem_start;

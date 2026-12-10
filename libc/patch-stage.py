@@ -161,9 +161,11 @@ const char *__tm_to_tzname('''),
     # AIX (getifaddrs/freeifaddrs are not AIX exports); including net/if.h before
     # ifaddrs.h parses struct ifaddr before the macro exists. Mechanical include
     # reorder, no semantic change (Task 3, controller-approved 3rd consumer).
+    # net/if.h's AIX alias `#define ifa_broadaddr ifa_dstaddr` is dropped
+    # before ifaddrs.h, which defines ifa_broadaddr for struct ifaddrs.
     ('src/network/getifaddrs.c',
      '#include <ifaddrs.h>\n#include <syscall.h>\n#include <net/if.h>\n',
-     '#include <net/if.h>\n#include <ifaddrs.h>\n#include <syscall.h>\n'),
+     '#include <net/if.h>\n#undef ifa_broadaddr\n#include <ifaddrs.h>\n#include <syscall.h>\n'),
 ]
 # posix_spawn: AIX field names; AIX's file-actions object is a single pointer.
 import glob

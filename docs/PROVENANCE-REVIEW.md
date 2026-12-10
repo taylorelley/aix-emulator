@@ -4,7 +4,7 @@ The licence/provenance review of every committed facts file. The rules are in
 [`PROVENANCE.md`](PROVENANCE.md); this file is the record of applying them.
 
 **Scope of this pass (M7-b Task 3, 2026-12-10):** the facts files that exist
-on the `phase4-packaging` branch (based on `libpthreads` @ `b05eb54`). The
+on the `phase4-packaging` branch (merge base with `libpthreads`: `b05eb54`). The
 milestone-branch additions — the M5 `sysroot/abi/abi32/` specs, the M7-a
 `sysroot/abi/phase2.spec`/`.facts`, `docs/abi/abi32.md` + `docs/abi/phase2.md`,
 and the M3/M4/M5/M6/M7-a doc updates — are **not on this branch** (they live on
@@ -29,23 +29,21 @@ are fabricated for files that cannot be seen here.
    (one line, naming the source) as part of the review.
 4. Log the pass in the review log below.
 
-Starting point: the M7 assessment
-(`.superagent/sdd/2026-12-10-phase24-completion/assessment.md` § B3, on
-`libpthreads` @ `b05eb54`) lists which files already name their source
-(`core.facts`, `macros.facts`, `pthread-init.facts`, `docs/abi/*.md`, the
-`sysroot/libs/*/*.exports` lists, `libc/pthread/implemented.exports`,
-`libc/unix.imp`) and which name only the tool, not the source (`alltypes`,
-`core.spec`, `extctx`, `fenv`, `ldr`, `localedef`, `pthread-init.spec`,
-`sigcontext`, `stat`, `stdio-file`, `typedefs`, the four `libc/abi/*` files,
-`libc/private.exports`). This pass confirmed that split on the branch and
-added the missing one-line source statements (status `fixed` below). The
-milestone-branch files are re-checked on the merged tree.
+Starting point (at `b05eb54`): these files already named their source:
+`core.facts`, `macros.facts`, `pthread-init.facts`, the two `libc/abi/*.spec`
+files, `docs/abi/*.md`, the `sysroot/libs/*/*.exports` lists,
+`libc/pthread/implemented.exports` and `libc/unix.imp`. These named only the
+tool, not the source: `alltypes`, `core.spec`, `extctx`, `fenv`, `ldr`,
+`localedef`, `pthread-init.spec`, `sigcontext`, `stat`, `stdio-file`,
+`typedefs`, the two `libc/abi/*.facts` files and `libc/private.exports`. This
+pass added the missing one-line source statements (status `fixed` below).
+The milestone-branch files are re-checked on the merged tree.
 
 ## Review log
 
 | Date | Reviewer | Scope | Outcome |
 |---|---|---|---|
-| 2026-12-10 | M7-b implementer (Task 3) | All facts/interface files on `phase4-packaging` @ base `libpthreads` (52d930b): 23 `sysroot/abi/*.{spec,facts}`, 4 `libc/abi/*`, 14 export/import lists, 3 `docs/abi/*.md` | All 44 files reviewed. Content classified **interface facts (permitted)** throughout — no IBM header text, code, or binaries copied; only symbol names, constant values, struct layouts, and observed contracts. 23 files lacked a source statement (named only the tool `clang`/`hdrscan`, or had no header): a one-line source statement was added to each (status `fixed`). 21 files already named their source (status `ok`). `tools/check.sh` re-run after the edits: rc=0, all abi specs still match (core 47/47, stat 49/49, sigcontext 21/21, etc.); `libc/abi/aixlibc.spec` 67/67 and `pthread_objects.spec` 20/20 against `private/sysroot`. Milestone-branch additions (abi32/, phase2.spec/facts, abi32.md/phase2.md, M3–M7-a docs) **not on this branch** — deferred to the merged-tree re-check. |
+| 2026-12-10 | M7-b implementer (Task 3) | All facts/interface files on `phase4-packaging` (merge base with `libpthreads`: `b05eb54`): 23 `sysroot/abi/*.{spec,facts}`, 4 `libc/abi/*`, 14 export/import lists, 3 `docs/abi/*.md` | All 44 files reviewed. Content classified **interface facts (permitted)** throughout — no IBM header text, code, or binaries copied; only symbol names, constant values, struct layouts, and observed contracts. 23 files lacked a source statement (named only the tool `clang`/`hdrscan`, or had no header): a one-line source statement was added to each (status `fixed`). 21 files already named their source: 19 are status `ok`; `docs/abi/aixemu.md` and `docs/abi/crt0-64.md` are status `concern` because they say they were learned partly by disassembly (see the note under the docs/abi table). `tools/check.sh` re-run after the edits: rc=0, all abi specs still match (core 47/47, stat 49/49, sigcontext 21/21, etc.); `libc/abi/aixlibc.spec` 67/67 and `pthread_objects.spec` 20/20 against `private/sysroot`. Milestone-branch additions (abi32/, phase2.spec/facts, abi32.md/phase2.md, M3–M7-a docs) **not on this branch** — deferred to the merged-tree re-check. |
 
 ## Per-file attribution
 
@@ -118,9 +116,25 @@ Reviewer for this pass: `M7-b implementer (Task 3)`, date `2026-12-10`.
 
 | File | Source class | Source detail | Reviewer | Date | Status |
 |---|---|---|---|---|---|
-| `docs/abi/aixemu.md` | 3 | Observed on AIX 7.2 TL4 SP2 (VM) by probing; interface facts, no IBM code | M7-b impl (T3) | 2026-12-10 | ok |
+| `docs/abi/aixemu.md` | 3 | Observed on AIX 7.2 TL4 SP2 (VM) by probing programs, `dbx` and, per its header, disassembly of `libc.a`; interface facts, no IBM code reproduced | M7-b impl (T3) | 2026-12-10 | concern |
 | `docs/abi/aixlibc.md` | 3 | Private reference (AIX 7.2 TL4 SP2 libraries/headers) + AIX VM observations; interface facts, no IBM code | M7-b impl (T3) | 2026-12-10 | ok |
-| `docs/abi/crt0-64.md` | 3 | AIX 7.2 TL4 profiling start file `gcrt0_64.o` (private reference), by disassembly for interoperability; interface facts, no IBM code | M7-b impl (T3) | 2026-12-10 | ok |
+| `docs/abi/crt0-64.md` | 3 | AIX 7.2 TL4 profiling start file `gcrt0_64.o` (private reference), learned by disassembly; the `init_64.o` section from `libpthreads.a(init_64.o)` (private reference), also disassembled. Interface facts, no IBM code reproduced | M7-b impl (T3) | 2026-12-10 | concern |
+
+**Owner ruling needed (`concern` rows above).** `CLAUDE.md` says behaviour
+is learned as a black box, never by reading IBM code, but `docs/abi/crt0-64.md`
+(from `gcrt0_64.o` and `libpthreads.a(init_64.o)`) and `docs/abi/aixemu.md`
+(from `libc.a`) say they were learned partly by disassembly. The recorded
+content is interface facts only and is left as it is. The owner should rule
+whether to keep these facts or re-derive them by black-box probes on the AIX
+VM (for example: entry-register and stack contents observed from a probe's
+`__start`, and the `__pth_init_routine` hook observed by linking a probe
+against `libpthreads.a`), then update the status.
+
+Outside this review's scope (not a facts file), the same question applies to
+`tests/aixemu/progs/kpth-fire.c`, whose comment says the `init_64.o` hook
+layout was "verified by disassembly". No other committed file on this branch
+says it was learned by disassembly (`grep -ri disassembl`, excluding the
+rules in `CLAUDE.md` and `docs/HANDOFF.md` that forbid it).
 
 ### Milestone-branch additions (deferred to the merged-tree re-check)
 

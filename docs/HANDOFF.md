@@ -266,9 +266,10 @@ phase note in `docs/PLAN.md`. Per area:
   - `dlopen` for IBM-libc guests: advances past loader callbacks +16
     (check, 0 = proceed) and +0 (the runtime load — `load()` itself
     works fully) but dies in the post-load callbacks (+72/+104/+24, a
-    loadquery-style doubling loop ending ENOMEM). Bounded gap;
-    hypothesis list and trace evidence in the M4 task report
-    (`.superagent/sdd/2026-12-09-aixemu-gaps/task-6-report.md`).
+    loadquery-style doubling loop ending ENOMEM). Bounded gap; the
+    evidence is in `docs/abi/aixemu.md` § User-space loader block, and
+    probes `tests/aixemu/progs/kload0.c` and `klbc.c` reproduce it
+    (run with `AIXEMU_TRACE=1` for the callback trace).
     dlopen(nonexistent) ends ENOSYS under aixemu vs AIX's ENOENT.
   - `load_module`'s `parse()` still `die`s on a malformed runtime XCOFF
     (a corrupt runtime load crashes the loader instead of erroring —

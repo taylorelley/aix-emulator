@@ -78,8 +78,12 @@ listing the probes, measure against the reference, and commit the result as a
 #   sizeof struct stat
 #   offsetof struct stat st_size
 #   value EINVAL
-# Measure against the reference (private/sysroot) and write the facts:
-python3 -I tools/abicheck.py sysroot/abi/mystuff.spec --sysroot private/sysroot > sysroot/abi/mystuff.facts
+# Measure against the reference (private/sysroot) and write the facts. The
+# tool prints only the measured values, so put the one-line source statement
+# (docs/PROVENANCE.md) back at the top of the file:
+{ echo '# Source: AIX 7.2 TL4 SP2 headers (private reference); interface facts (layouts/values), no IBM code. See docs/PROVENANCE.md.'
+  python3 -I tools/abicheck.py sysroot/abi/mystuff.spec --sysroot private/sysroot
+} > sysroot/abi/mystuff.facts
 # Verify the committed facts against the assembled test sysroot:
 python3 -I tools/abicheck.py sysroot/abi/mystuff.spec --sysroot build/sysroot --expect sysroot/abi/mystuff.facts
 ```
@@ -89,10 +93,18 @@ A spec line is `define`, `include`, `sizeof`, `alignof`, `offsetof`, or
 the sysroot is reported `MISSING`.
 
 **Static-initializer bytes** (`tools/initcheck.py`): measure the bytes of
-initializer macros (e.g. `PTHREAD_MUTEX_INITIALIZER`) and commit as `.facts`:
+initializer macros (e.g. `PTHREAD_MUTEX_INITIALIZER`) and commit as `.facts`.
+Without `--expect` it prints the measured bytes; with `--expect` it compares
+against a facts file. As with `abicheck.py`, keep the source statement at the
+top of the file:
 
 ```sh
-python3 -I tools/initcheck.py sysroot/abi/pthread-init.spec --sysroot private/sysroot --expect sysroot/abi/pthread-init.facts
+# Measure against the reference and write the facts:
+{ echo '# Source: AIX 7.2 TL4 initializer bytes (private reference), 8-byte big-endian words, tools/initcheck.py'
+  python3 -I tools/initcheck.py sysroot/abi/pthread-init.spec --sysroot private/sysroot
+} > sysroot/abi/pthread-init.facts
+# Verify the committed facts against the assembled test sysroot:
+python3 -I tools/initcheck.py sysroot/abi/pthread-init.spec --sysroot build/sysroot --expect sysroot/abi/pthread-init.facts
 ```
 
 **Export lists** (`tools/extract-exports.sh`): regenerate the

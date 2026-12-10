@@ -169,6 +169,19 @@ code), and commit it in machine-checkable form. See
 | `private/` | **git-ignored** reference extracted from IBM media (`tools/mkref.sh`) |
 | `build/` | git-ignored build output |
 
+## Licence and release
+
+The aixkit project code is MIT licensed (`LICENCE` at the repository root).
+The release tarball redistributes third-party components — GNU binutils 2.47
+(GPL-3.0-or-later, with libiberty statically linked), musl 1.2.6 (MIT) and
+the LLVM runtime (Apache-2.0 WITH LLVM-exception) — under their own licences.
+Their verbatim texts are bundled in [`third_party/licenses/`](../third_party/licenses/),
+and [`NOTICE`](../NOTICE) records the attribution and the GPL source-availability
+offer for the binutils binaries (where to obtain the complete corresponding
+source). `tools/mktarball.sh` assembles the release archive (the kit plus
+`LICENCE`, `third_party/licenses/`, `NOTICE` and a README); the final release
+is built from the merged tree and published by the owner.
+
 ## Further reading
 
 - [`HANDOFF.md`](HANDOFF.md) — machine setup, the detailed TODO, and the

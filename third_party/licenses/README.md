@@ -30,8 +30,10 @@ Notes:
   dual-licence line (and one copyright year in compiler-rt's); each is the
   Apache-2.0 WITH LLVM-exception text for its component.
 - GPL binutils also requires a source-availability statement for the binaries
-  it ships; the binutils sources are the unmodified GNU release plus the
-  patches in `tools/patches/binutils-*.patch` (see `docs/PLAN.md`).
+  it ships; that statement is the `NOTICE` file at the repository root (which
+  the tarball bundles). The binutils sources are the unmodified GNU 2.47
+  release plus the patches in `tools/patches/binutils-*.patch`; `NOTICE`
+  gives the download URL, the pinned sha256 and the patch list.
 
 All texts are standard public licences, extracted verbatim from the downloaded
 upstream sources — no IBM material is involved (see `docs/PROVENANCE.md`).

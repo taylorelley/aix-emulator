@@ -100,4 +100,16 @@ struct module *load_module(const char *spec, int is_exe);
 u64 module_entry(struct module *);
 void module_where(u64 addr, char *buf, size_t n);
 extern const char *const *lib_search;
+/* AIX timestruc_t {time_t tv_sec; i32 tv_nsec}: 16 bytes at 64-bit
+ * (docs/abi/aixemu.md incinterval), 8 at 32-bit (docs/abi/abi32.md). Each
+ * loader runs guests of its own width, so `long` is the guest's time_t. */
+#define TS_SIZE (sizeof(long) == 8 ? 16 : 8)
+static inline i64 ts_sec(const unsigned char *p) { return *(const long *)p; }
+static inline i32 ts_nsec(const unsigned char *p) { return *(const i32 *)(p + sizeof(long)); }
+static inline void ts_put(unsigned char *p, i64 s, i32 ns)
+{
+	*(long *)p = (long)s;
+	*(i32 *)(p + sizeof(long)) = ns;
+}
+
 #endif

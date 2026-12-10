@@ -93,7 +93,7 @@ Marked *(assumed)* where the contract is inferred, not yet observed on AIX.
 | `mmap(addr, len, prot, flags, fd, off)` | AIX `MAP_SHARED` 1, `MAP_PRIVATE` 2, `MAP_ANONYMOUS` 0x10, `MAP_FIXED` 0x100 |
 | `_poll(fds, nfds, timeout)` | `struct pollfd` as POSIX; high 16 bits of nfds count message queues; AIX `POLL*` bits |
 | `_select(nfds, r, w, e, tv)` | AIX `struct timeval` {i64 s; i32 µs} |
-| `_nsleep(req, rem)` | `timestruc_t` {i64 s; i32 ns} *(assumed)* |
+| `_nsleep(req, rem)` | `timestruc_t` {i64 s; i32 ns} *(assumed)*; at 32-bit {i32 s; i32 ns} (abi32.md) |
 | `getrlimit64`/`setrlimit64(res, rl)` | {u64 cur, max}; AIX `RLIMIT_*` numbering; infinity 0x7fff…ffff |
 | `getuidx`/`setuidx(which, …)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
 | `kgetpgidx`, `kgetsidx`, `_sigsuspend`, `_sigpending`, `__semop`, `_thread_self` | as getpgid, getsid, sigsuspend, sigpending, semop, gettid *(assumed)* |

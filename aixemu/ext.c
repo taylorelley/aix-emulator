@@ -110,15 +110,13 @@ static long k_select(long n, long r, long w, long e, long tv)
 	return kret(res);
 }
 
-/* _nsleep(timestruc_t *req, timestruc_t *rem): {i64 s; i32 ns}. */
+/* _nsleep(timestruc_t *req, timestruc_t *rem): see ts_sec in sys.h. */
 static long k_nsleep(long req, long rem)
 {
-	struct { i64 s, ns; } a = {*(i64 *)req, *(i32 *)(req + 8)}, b = {0, 0};
+	struct { long s, ns; } a = {(long)ts_sec((u8 *)req), ts_nsec((u8 *)req)}, b = {0, 0};
 	long r = lsys2(SYS_nanosleep_, &a, &b);
-	if (rem) {
-		*(i64 *)rem = b.s;
-		*(i32 *)(rem + 8) = (i32)b.ns;
-	}
+	if (rem)
+		ts_put((u8 *)rem, b.s, (i32)b.ns);
 	return kret(r);
 }
 

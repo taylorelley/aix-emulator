@@ -66,7 +66,7 @@ libc computes `(mftb + _system_TB_config[0]) * Xint / Xfrac` ns, when
 | `kwaitpid(int *status, pid, options, rusage, …)` | `WNOHANG` 1, `WUNTRACED` 2; status encoding as Linux, signal numbers AIX |
 | `_sigaction(sig, act, oact)` | `struct sigaction` 48 bytes: handler @0, `sa_mask` @8 (32 bytes), `int sa_flags` @40 |
 | `sigprocmask(how, set, oset)` | 64-bit sigset: signal *s* is bit *s*−1 of word 0 |
-| `incinterval(id, value, ovalue)` | `itimerstruc_t` {interval @0, value @16}, each {i64 s, i32 ns} |
+| `incinterval(id, value, ovalue)` | `itimerstruc_t` {interval @0, value @16}, each {i64 s, i32 ns}; at 32-bit {interval @0, value @8}, each `timestruc_t` {i32 s, i32 ns} (abi32.md) |
 | `setuidx/setgidx(which, id)` | `ID_EFFECTIVE` 1, `ID_REAL` 2, `ID_SAVED` 4 |
 | `socketpair`, `shutdown` | as Linux (ksh93 builds pipes from socket pairs) |
 

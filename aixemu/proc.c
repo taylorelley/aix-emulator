@@ -278,28 +278,27 @@ long k_kill(long pid, long sig)
 }
 
 /* incinterval(timerid, value, ovalue): AIX itimerstruc_t {it_interval,
- * it_value}, each {i64 tv_sec, i32 tv_nsec}. -> setitimer(ITIMER_REAL). */
+ * it_value}, each a timestruc_t (TS_SIZE: 16 bytes at 64-bit, 8 at 32-bit).
+ * -> setitimer(ITIMER_REAL). */
 #define SYS_setitimer 104
 long k_incinterval(long id, long val, long oval)
 {
-	i64 nv[4] = {0}, ov[4] = {0};
+	long nv[4] = {0}, ov[4] = {0};
 	if (val) {
 		u8 *v = (u8 *)val;
-		nv[0] = *(i64 *)v;
-		nv[1] = *(i32 *)(v + 8) / 1000;
-		nv[2] = *(i64 *)(v + 16);
-		nv[3] = *(i32 *)(v + 24) / 1000;
+		nv[0] = (long)ts_sec(v);
+		nv[1] = ts_nsec(v) / 1000;
+		nv[2] = (long)ts_sec(v + TS_SIZE);
+		nv[3] = ts_nsec(v + TS_SIZE) / 1000;
 	}
 	long r = lsys3(SYS_setitimer, 0, val ? nv : 0, ov);
 	if (r < 0)
 		return kret(r);
 	if (oval) {
 		u8 *o = (u8 *)oval;
-		memset(o, 0, 32);
-		*(i64 *)o = ov[0];
-		*(i32 *)(o + 8) = (i32)(ov[1] * 1000);
-		*(i64 *)(o + 16) = ov[2];
-		*(i32 *)(o + 24) = (i32)(ov[3] * 1000);
+		memset(o, 0, 2 * TS_SIZE);
+		ts_put(o, ov[0], (i32)(ov[1] * 1000));
+		ts_put(o + TS_SIZE, ov[2], (i32)(ov[3] * 1000));
 	}
 	return 0;
 }

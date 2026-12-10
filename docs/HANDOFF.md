@@ -213,12 +213,12 @@ on TODO 2 (sockets).
 ### 4. Missing exports — done (M3, 2026-12-09, branch `missing-exports`)
 
 - [x] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
-      binaries in `private/` to choose the order. (Done: the usage
-      analysis — `.superagent/sdd/2026-12-09-missing-exports/analysis.md`
-      — ranked all 1,683 missing names; only 77 are imported by any
+      binaries in `private/` to choose the order. (Done: a usage
+      analysis, kept outside this repo with the per-wave reports,
+      ranked all 1,683 missing names; only 77 are imported by any
       binary. Implemented in usage order as waves 1-4 plus the stub
-      tasks; the wave reports in that directory carry the evidence, and
-      `docs/abi/aixlibc.md` § M3 missing-exports records the contracts.)
+      tasks; `docs/abi/aixlibc.md` § M3 missing-exports records the
+      contracts and `tests/m3/run.sh` with the `m3*` probes checks them.)
       - [x] the `__x*` locale-object variants (wave 2b: 32 names —
             thin adapters over the current locale; the handle-
             insensitivity divergence from AIX is named in localex.c).

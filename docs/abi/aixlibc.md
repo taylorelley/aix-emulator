@@ -65,9 +65,11 @@ on the AIX VM. No IBM code is reproduced. Measured layouts are in
 
 The branch `missing-exports` (14 commits) provided the 77 binary-imported
 names in usage order, minus the M2 loader pair and the deferred libc128
-family. The facts below are the contracts each family settled on; the
-wave reports (`.superagent/sdd/2026-12-09-missing-exports/`) carry the
-full evidence. Export classes match AIX's list throughout (verified on
+family. The facts below are the contracts each family settled on. The
+per-wave working reports were kept outside this repository (they cite
+the IBM binaries in `private/`); the durable, checkable record is this
+section plus the probes `tests/aixemu/progs/m3*.c` and the suite
+`tests/m3/run.sh`. Export classes match AIX's list throughout (verified on
 the built `shr_64.o`).
 
 - **C++ hooks (wave 2a):** `__run_initial_ctors`/`__run_final_dtors` run

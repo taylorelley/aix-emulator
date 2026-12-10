@@ -295,12 +295,12 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
 ### Phase note: missing exports (M3, 2026-12-09, branch `missing-exports`)
 
 **Goal:** the IBM 64-bit binaries in `private/` at least LOAD and run with
-our libc. The usage analysis (`.superagent/sdd/2026-12-09-missing-exports/
-analysis.md`) ranked all 1,683 missing exports: only 167 are imported by
+our libc. The usage analysis (a working report kept outside this repo)
+ranked all 1,683 missing exports: only 167 are imported by
 anything (77 by the 67 binaries); 1,516 (90%) are dead weight. The waves
 were implemented in usage order; each ended with probes + gates + commits
-(wave reports task-0..task-7 in that directory; the contracts are recorded
-in `docs/abi/aixlibc.md` § M3 missing-exports). The branch was rebased onto
+(the per-wave reports task-0..task-7 are working notes outside this repo;
+the contracts are recorded in `docs/abi/aixlibc.md` § M3 missing-exports). The branch was rebased onto
 `libpthreads` b05eb54 (which carries the binutils BFD patch for the
 xcofflink assertion — a no-op for normal builds, verified byte-identical).
 

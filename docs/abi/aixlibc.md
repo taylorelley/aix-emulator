@@ -573,6 +573,73 @@ Consequence for libc: a spin acquisition must be the `lwarx`/`stwcx.` pair
 `sync` (`a_pre_llsc()`), not a conditional store. This is an interface fact
 about the primitive, not about any IBM implementation.
 
+## User context: the four context functions (ENOSYS stubs, *(assumed)*)
+
+AIX exposes the user-context interface through `<sys/ucontext.h>`, and AIX
+itself ships `<ucontext.h>` as a thin `#include <sys/ucontext.h>` alias (guard
+`_H_UCONTEXT`). The open libc mirrors that exactly: `sysroot/include-aix/
+ucontext.h` is the same thin alias, and `sysroot/include-aix/sys/ucontext.h`
+declares the four functions against `ucontext_t` (the AIX prototype shape,
+under the same feature-test macros as the `ucontext_t` definition):
+`getcontext(ucontext_t *)`, `setcontext(const ucontext_t *)`,
+`makecontext(ucontext_t *, void (*)(), int, ...)`,
+`swapcontext(ucontext_t *, const ucontext_t *)`.
+
+The `ucontext_t` / `mcontext_t` layouts are the AIX ones already in
+`bits/signal.h` (ucontext_t 688 B embedding `struct __context64`; `struct
+__extctx` 4096 B), regression-checked by `sysroot/abi/sigcontext.spec` (21/21)
+and `extctx.spec` (10/10). The layouts were already in place; the exposure and
+the four functions are the addition.
+
+The four are provided as ENOSYS stubs (`libc/src/aix/context.c`). The AIX
+headers give only the prototypes; the save/restore *contract* (which GPRs/FPRs/
+VRs, MSR handling, extctx VMX-vs-VSX, signal-mask semantics) is undocumented
+in any available source, and no consumer in the tree calls them (the M4 signal
+probes fill the context in the kernel, not through libc). Rather than invent
+semantics they report the operation unavailable. Contracts *(assumed)*:
+
+| Function | Stub behaviour *(assumed)* |
+|---|---|
+| `getcontext(uc)` | `errno = ENOSYS` (109), returns -1 |
+| `setcontext(uc)` | `errno = ENOSYS`, returns -1 |
+| `makecontext(uc, fn, argc, ...)` | `errno = ENOSYS` (void — errno is the only signal) |
+| `swapcontext(ouc, uc)` | `errno = ENOSYS`, returns -1 |
+
+`ENOSYS` = 109 is a measured AIX fact (`bits/errno.h`). The return conventions
+(-1 + errno; void sets errno only) follow the POSIX shape implied by the
+prototypes; the AIX headers do not state them. Verified under aixemu:
+`getcontext` returns -1 / errno 109 (probe `tests/aixemu/progs/crypt-ucontext.c`).
+
+## libcrypt: a remainder-only stub archive
+
+IBM's `libcrypt.a(shr_64.o)` exports eight names (XCOFF loader section, AIX
+7.2 TL4 SP2 reference): `salt_len`, `max_history_size`, `encrypted_pw_passlen`,
+`_valid_crypted`, `crypt`, `crypt_r`, `max_pw_passlen`, `getpass_auto`. Six of
+those eight — `crypt`, `crypt_r`, `salt_len`, `max_history_size`,
+`encrypted_pw_passlen`, `max_pw_passlen` — are **also** exported by
+`libc.a(shr_64.o)` on AIX (IBM's own libc.a carries the same six), so they
+belong to `libc.a`. Our open `libc.a` implements `crypt` and `crypt_r` (musl's
+`src/crypt`). It does **not** yet implement the four password-policy names
+`salt_len`, `max_history_size`, `encrypted_pw_passlen` and `max_pw_passlen`:
+a program links against them (the sysroot `libc.a` stub exports them) but they
+are unresolved at run time under aixlibc, and `libc/build.sh` lists them in
+`build/libc/missing`. Their contracts are not yet established, so they are an
+open parity gap. Only `_valid_crypted` and `getpass_auto` are libcrypt-only
+(absent from IBM's libc.a entirely).
+
+Our `sysroot/libs/libcrypt.a` therefore exports **only the two libcrypt-only
+names** (`_valid_crypted`, `getpass_auto`, class `DS`) as link-only stubs.
+This is deliberate, driven by runtime behaviour: the AIX link order puts
+`-lcrypt` before the implicit `-lc`, so if libcrypt.a re-exported `crypt` the
+linker would bind a program's `crypt` reference to `libcrypt.a(shr_64.o)` — and
+aixlibc has no runtime `libcrypt` module, so the program would fail at run time
+with `aixemu: cannot find libcrypt.a`. Keeping the six in `libc.a` alone is
+what makes `-lcrypt` + `crypt()` resolve and run (the real crypt is musl's, in
+`libc.a(shr_64.o)`). `_valid_crypted` / `getpass_auto` have no consumer in the
+tree, so link-only stubs suffice. Verified: `-lcrypt` + `crypt()` links and
+runs, and the two remainder names link with `-lcrypt` (probe
+`tests/aixemu/progs/crypt-ucontext.c`).
+
 ## VM verification status (AIX 7.2 TL4 SP2, session of 2026-12-09)
 
 Verified on the real VM during the 2026-12-09 session (probes in

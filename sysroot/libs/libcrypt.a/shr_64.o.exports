@@ -1,0 +1,28 @@
+# libcrypt.a(shr_64.o) export list: <name> <storage-class> [weak]
+#
+# Interface facts from the AIX 7.2 TL4 SP2 XCOFF loader section (private
+# reference). IBM's libcrypt.a(shr_64.o) exports eight names:
+#
+#   salt_len  max_history_size  encrypted_pw_passlen  _valid_crypted
+#   crypt  crypt_r  max_pw_passlen  getpass_auto
+#
+# Six of those eight -- crypt, crypt_r, salt_len, max_history_size,
+# encrypted_pw_passlen, max_pw_passlen -- are ALSO exported by libc.a
+# (shr_64.o) on AIX, and our libc.a already provides and implements them
+# (mirroring IBM's libc.a, which exports the same six). A program that calls
+# crypt()/crypt_r()/getpass()/... resolves them from libc.a; -lcrypt is
+# satisfied by this archive simply existing.
+#
+# This stub therefore exports only the two libcrypt-only names -- the ones
+# absent from libc.a -- as link-only stubs (mkstub). They are deliberately
+# NOT re-exported here as full members: re-exporting crypt from libcrypt.a
+# would make the linker bind a crypt reference to libcrypt.a(shr_64.o)
+# (-lcrypt is searched before -lc), and there is no runtime libcrypt module
+# in aixlibc -- the real crypt lives in libc.a(shr_64.o). Keeping the six in
+# libc.a alone is what makes `-lcrypt` + crypt() resolve and run.
+#
+# _valid_crypted and getpass_auto have no consumer in the tree, so link-only
+# stubs suffice (no runtime implementation; TODO #4). Class DS matches IBM's
+# libcrypt.a. See docs/PROVENANCE.md.
+_valid_crypted DS
+getpass_auto DS

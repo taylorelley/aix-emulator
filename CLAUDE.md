@@ -72,7 +72,7 @@ libc/build.sh                   # -> build/libc/{libc.a,libiconv.a,missing}
 libc/build.sh --probe           # compile only (fast error check)
 tools/check.sh                  # offline ABI and runtime-build checks
 tests/aixemu/run.sh             # 7 PASS expected (IBM libs from private/)
-tests/libc/run.sh               # 13 PASS expected (open libc, no IBM files)
+tests/libc/run.sh               # 13 PASS expected (open libc; IBM ls/ksh93/make when private/ present)
 AIXEMU_LIB=build/libc aixemu/aixemu PROGRAM [ARGS]
 export PATH=$PWD/build/aixkit/bin:$PATH   # aix-clang etc. for building AIX programs
 ```

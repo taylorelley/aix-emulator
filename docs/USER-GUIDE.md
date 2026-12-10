@@ -162,7 +162,7 @@ code), and commit it in machine-checkable form. See
 | `tests/aixemu/` | aixemu probes and run suite (IBM libc from `private/`) |
 | `tests/libc/` | the open-libc run suite (IBM `ls`/`ksh93`/`make` + runtime tests) |
 | `tests/linktest/` | link conformance: link against IBM libs and the open sysroot, require an identical loader interface |
-| `tests/ports/` | real packages ported and tested on the VM (zlib, Lua, SQLite, GNU hello) |
+| `tests/ports/` | real packages ported and tested on the VM (zlib, Lua, SQLite, OpenSSL, GNU hello) |
 | `tools/` | format tools (ISO, installp, BFF, AIX archives, XCOFF loader sections) and build scripts |
 | `vm/` | the AIX test VM scripts (QEMU `pseries`) |
 | `third_party/musl/` | musl 1.2.6 import (MIT) + committed AIX adaptations |

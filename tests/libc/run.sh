@@ -18,9 +18,17 @@ cc="$root/build/aixkit/bin/aix-cc"
 "$cc" -O1 "$root/tests/linktest/progs/hello.c" -o "$work/hello"
 check "hello + exit status" $'hello from a Linux-linked AIX binary\n2' bash -c "AIXEMU_LIB='$lib' '$E' '$work/hello' x y; echo \$?"
 
-"$root/tests/runtime/build.sh" >/dev/null 2>&1
+# a failed build would leave stale binaries that can still PASS: stop
+"$root/tests/runtime/build.sh" >/dev/null || { echo "FAIL runtime build"; exit 1; }
 rt="$root/build/runtime"
-for t in libc jmp math int128 threads; do
+# shlib hardcodes /tmp/aixkit-runtime (the VM staging path) for its
+# dlopen'd libplug.a and its load-time libgreet.a import; stage the
+# archives there so the suite is self-contained (tests/runtime/shlib
+# is a read-only gate).
+mkdir -p /tmp/aixkit-runtime &&
+  cp -f "$rt/libgreet.a" "$rt/libplug.a" /tmp/aixkit-runtime/ ||
+  { echo "FAIL runtime staging"; exit 1; }
+for t in libc jmp math int128 threads shlib; do
   got=$(cd "$rt" && AIXEMU_LIB="$lib:." "$E" "./$t" 2>&1 | tail -1)
   if [[ $got == OK* ]]; then echo "PASS runtime $t"; else echo "FAIL runtime $t: $got"; fail=1; fi
 done

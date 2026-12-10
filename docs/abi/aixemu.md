@@ -13,6 +13,40 @@ save it at 40(r1) around cross-module calls), args r3–r10, return r3,
 non-volatiles r14–r31/f14–f31, LR save at 16(r1). So kernel imports are bound
 to descriptors of C functions in the loader.
 
+**A function pointer IS a function descriptor** (verified in the kit
+clang's codegen and by the oracle's `dlsym(h,"greet")` = dataorg+8): an
+indirect call `fn()` loads `entry=[fn]` and `TOC=[fn+8]` from the pointer's
+target, switches r2 to it, and calls entry — the caller does NOT branch to
+the pointer value itself. Consequences: a module's exported function symbol
+is the .data descriptor address (what dlsym/import binding returns), and a
+descriptor-address value is callable as a plain function pointer. The
+pthread tramp's manual `mr 2` switch is harmless but dead code for
+descriptor calls (the compiler's sequence overwrites r2 anyway).
+
+## Module init/fini (`__rtinit`)
+
+The AIX loader's module initialisation table: a data symbol `__rtinit`
+whose value is the table (layout measured from our own toolchain's
+-binitfini output, 2026-12-09; the AIX loader finds it by the symbol):
+
+- u32 +8: offset of the init descriptor slot (0 = none); u32 +12: fini;
+- each slot: the **relocated** address of a function descriptor
+  {entry, TOC, env} — the slots carry their own R_POS loader relocations,
+  so after the loader applies relocations the slot word IS the runtime
+  descriptor address (add the section delta again and you fault);
+- +0x20/+0x40: name-string offsets; +0x58: the names.
+
+A constructor attribute emits `__sinit<prio>_<hash>` csects; the linker
+(-binitfini / -bcdtors collection) wires `__aixkit_sinit`/`__aixkit_sterm`
+into the table. Calling an entry = an indirect call through the descriptor
+(the fnptr-is-descriptor convention above). **Caveat (observed 2026-12-09):
+clang drops unused static constructors at -O1+ and constant-folds simple
+ones** — a -O2 -shared module can carry NO `__rtinit` yet still print the
+constructor's side-effect value (greet's "init=42" was a compile-time
+constant, not evidence the ctor ran). Constructor verification needs -O0
+modules (the M2 kmod2/kmod3 probes; tests/runtime/shlib builds at -O2,
+so it is not one).
+
 ## Exec context (r18) and kernel data
 
 - r18 points to a context; on AIX it sits at the top of the stack segment.
@@ -27,6 +61,15 @@ to descriptors of C functions in the loader.
   `+0` loads a module (used by `load`/`__loadx`, e.g. locale modules),
   `+80` terminates modules (called by `exit()` via `__modfini64`, r3 = block).
 - byte `+21`: block version (4); `+24`: `&crt0_data` (stored by crt0).
+
+**M2 update (probe kblock-call, VM-verified): the block entries are NOT
+black-box callable** — the loader-module region is mapped read-only and
+the entry prologues write through r2 at entry-specific offsets; no entry
+is identified with contract-level confidence, and `/unix` kload poisons
+the process. The M2 ruling (docs/abi/aixlibc.md § Loader interface): the
+system-loader-entry and kload routes are rejected; aixlibc implements the
+loader API itself (mini-loader). The `+0` identification above was a
+hypothesis from the pre-M2 mapping, superseded by the negative result.
 
 ## r19 initialisation routine
 

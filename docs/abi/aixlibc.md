@@ -370,9 +370,10 @@ loader resolves their `pthread_*` imports from our module, whose
 ## Loader interface (verified on the AIX 7.2 TL4 SP2 VM, 2026-12-09)
 
 Black-box facts about the system loader surface, recorded to feed the
-`dlopen`/`load` TODO. Source: probe kloader-dl (13/13) and probe
-kloader-block, run on the VM. Runtime-printed `dlerror` texts are recorded
-as observed.
+`dlopen`/`load` TODO. Source: probes kloader-dl (13/13), kloader-block,
+kload (12/12) and kblock-call, run on the VM in three rounds
+2026-12-09 (round-2/3 facts: the kload-probes and blockcall reports).
+Runtime-printed `dlerror` texts are recorded as observed.
 
 - `dlopen("./libgreet.a(shr_64.o)", RTLD_NOW|RTLD_MEMBER)` returns a
   **small-integer handle** (h=3, not a pointer); each dlopen call returns a
@@ -400,13 +401,152 @@ as observed.
   kernel-side load services. `load`/`unload` and
   `dlopen`/`dlsym`/`dlclose`/`loadquery` are libc exports; `loadbind` is a
   kernel re-export class (SV3264) import.
-- The per-process loader callback block at `*(&errno + 16)` holds a callback
-  table with **≥15 entries** (mapped +0..+112 by probe kloader-block). All
-  mapped entries share one TOC (one module). The +80 entry is confirmed as
-  the terminate-modules entry (the `exit`/`__modfini64` path). Walking past
-  the valid region dereferences garbage and SIGSEGVs — signal containment
-  is not yet implemented. **Which entries `dlopen`/`load` actually use is
-  NOT yet identified** (M2 work).
+- The per-process loader callback block at `*(&errno + 16)` holds a
+  callback table with **15 contiguous valid descriptors** (+0..+112, all
+  one TOC — one module; probe kloader-block, containment-fixed). From
+  +120 the words read back as PowerPC instruction codes — the walk has
+  left the table into the loader module's text — and a NULL word at +328
+  bounded the scan. The +80 entry is the terminate-modules entry
+  (corroborated: after state damage the process dies in exit processing,
+  consistent with the documented `exit`/`__modfini64` path).
+- **The loader-block entries are NOT black-box callable** (probe
+  kblock-call: 14 entries × 7 shapes, fresh process per pair, VM). The
+  loader-module region is mapped read-only and the entry prologues write
+  through r2 at entry-specific offsets (+0 → r2+0x400, +48/+56 → r2+0;
+  proven: r2=0 moves the fault to 0x400, r2=toc faults on the read-only
+  page at toc+0x400). With r2=block (writable) entry +0 validates its
+  path argument (bogus → 0/ENOENT), but the load path then needs
+  per-process state below the block that cannot be provisioned (mmap
+  refused). **No entry is identified with contract-level confidence** —
+  a negative result, verified on the VM.
+- `/unix` `kload(r3=path, r4=flags, r5 ignored)` (probe kload, VM):
+  needs the same member bit as public `load` — 0x100 (`L_LOADMEMBER`; a
+  single-bit scan over 0x1..0x40000 found 0x100 the only bit that
+  succeeds). Returns a nonzero **mapped, readable address that is NOT
+  the module data base** (stable within a process, varying across
+  processes). Registers nothing with the user loader (the public
+  `loadquery` list is unchanged afterwards). errno untouched on success.
+  Failure shapes return 0 with errno set (ENOENT without the member bit
+  or for a bogus path; ENOEXEC for a whole archive without `(member)`
+  syntax). **A successful `kload` poisons the process for the public
+  loader** when the module was not publicly loaded first: `load()`
+  afterwards → 0/ENOMEM and the `loadquery` walk → SIGSEGV (observed).
+- `/unix` `kloadquery(cmd, buf, len)` (probe kload, VM): accepts cmds
+  1, 3, 4, 5, 6 (cmd 3 returns the LIBPATH `"/usr/lib:/lib"`);
+  `L_GETINFO` (2) → -1/EINVAL, so it is **not the public `loadquery`** —
+  the `ld_info` chain is built in user space, not by the kernel. The
+  buffer length is validated (too small → ENOMEM); errno untouched on
+  success; non-destructive (public `load`/`loadquery` still work
+  afterwards).
+- **Ruling (rounds 2–3):** the system-loader-entry route and the `kload`
+  route are both rejected; aixlibc implements the loader API itself — a
+  mini-loader (module parse/map/relocations/constructors) in aixlibc.
+  Copy the errno semantics: loader calls leave errno untouched on success.
+  (Sources: kload-probes-report §6 and blockcall-report §6; probes
+  tests/aixemu/progs/kload.c and tests/aixemu/progs/kblock-call.c,
+  VM-verified.) The ruling's "own loader block keeping the documented
+  shape" was NOT needed in the end: the guest mini-loader binds a loaded
+  module's imports itself (running-libc self-export binding, below), so
+  no loader-block callbacks were added on either side and aixemu is
+  unchanged.
+
+### Implementation status (M2, 2026-12-09; VM-verified)
+
+aixlibc now implements the full API over its own mini-loader
+(`libc/src/aix/loader.c` + `loader.h`; the core's private interface is
+`__aix_loader_open/sym/info/close/data_base` + `open_plain/live/slot_drop`
+in `libc/private.exports`):
+
+- **API set** (all eight in AIX's export list, exported by
+  libc.a(shr_64.o)): `dlopen/dlsym/dlclose/dlerror` (from `<dlfcn.h>`),
+  `loadquery` (from `<sys/ldr.h>`), and `load/loadbind/unload` —
+  **no open header declares the last three**; their prototypes are the
+  AIX 7.2 Technical Reference forms recorded in kloader-dl.c
+  (`void *load(const char*, unsigned, const char*)`,
+  `int loadbind(int, void*, void*)`, `int unload(void*)`), marked
+  *(assumed)* in the code. LibraryPath is accepted and ignored (the
+  oracle never exercises path search; dependencies resolve relative to
+  the cwd).
+- **Oracle verification**: kloader-dl's 13/13 contract set reproduces
+  under aixemu AND on the VM with our libs (handles small-int + new per
+  call, dlerror one-shot + the recorded
+  catalog/strerror/"Function not implemented (<name>)" patterns, errno
+  ENOENT 2 / EACCES 13 / EINVAL 22, load's L_LOADMEMBER 0x100 + DATA-base
+  return + idempotence + errno-untouched-on-success, loadbind/unload,
+  loadquery sees the module). kloader-dl does not check that the
+  constructor ran (greet returns a positive count either way); the
+  constructor evidence is the -O0 kmod2/kmod3 probes (below). dlsym
+  returns the descriptor address (dataorg+8 for functions — the
+  fnptr-is-descriptor convention, docs/abi/aixemu.md).
+- **Contract status after VM verification** (kmodref + kmod2 probes;
+  this list is the tracked summary, the raw session results are not in
+  the repository):
+  - fini-on-dlclose **VERIFIED on the VM** — the dtor runs when the last
+    reference goes (IBM refcount parity: two handles of one module → the
+    dtor runs once, on the last close).
+  - handle-reuse-after-close **VERIFIED** — both libcs reuse the handle
+    value (ours: lowest free slot).
+  - refcount IBM-parity **VERIFIED** — module identity = canonicalized
+    path (realpath) + member; one handle = one reference; plain and
+    member opens are distinct identities; load()'s reference is held by
+    the module table (the load cache IS the table).
+  - errno-untouched-on-success **VERIFIED** (stale errno after successful
+    load, as observed for IBM).
+- **loadquery scope divergence (ruled):** our list holds the modules the
+  mini-loader loaded (dlopen and load), identity-deduped — one record
+  per module. The system-loaded modules (libc.a, libiconv.a, locale
+  modules...) and the main program are not reproducible from guest code
+  (the loader block carries no module info). The kloader-dl gate
+  ("loadquery sees libgreet") passes. An empty list is just the
+  next-word 0 — ambiguous with a one-record list by the chain format
+  alone, so probes must zero their buffer before querying (kmodref
+  does).
+- **Loader edge contracts** (not VM-observed; from IBM's public
+  load/loadquery documentation or chosen for safety):
+  - `load()` returns the module's entry point (the relocated o_entry
+    descriptor) when the module has one, else the data base
+    *(assumed)*; `loadbind`/`unload` accept either value. Our kit's
+    -shared modules have no entry point (o_snentry 0, o_entry -1), so
+    the observed data-base return (obs 12) is that fallback.
+  - `loadquery(L_GETINFO)` writes the whole list or nothing: a buffer
+    too small for every record is -1/ENOMEM *(assumed)*. Each record is
+    the 48-byte prefix, the filename, NUL, the member name (empty for a
+    plain file), NUL, padded to 8 (sys/ldr.h layout).
+  - A module is in the table while it loads. A cyclic import (A imports
+    B imports A) binds to the in-progress module without a reference,
+    so there is one copy and no reference cycle; a reentrant open of a
+    module whose open is still in progress (e.g. from a dependency's
+    constructor) fails EBUSY *(assumed)*, and loadquery does not list
+    it yet.
+  - `libc.a(shr_64.o)` (or member-less `libc.a`) imports always bind to
+    the running libc; such a dependency is never loaded from a file.
+  - Malformed modules and archives (tables outside the loader section,
+    unterminated names or import strings, bad import ids, relocation
+    operands past a mapping, archive member chains that loop) fail
+    EINVAL; an allocation failure during an open fails ENOMEM instead
+    of aborting.
+- **Recorded limitations (v1):**
+  - `/unix` imports of a loaded module stay unresolved: guest code has
+    no /unix symbol table. The libc chain works (a loaded module's
+    libc.a imports bind to the RUNNING libc's own exports — a
+    link-time-generated self-export table, `self_export` in loader.c;
+    no second mapping, no duplicated state), so printf-style chains
+    through the running, already-bound libc are fine; a loaded module
+    calling a kernel function DIRECTLY would still fault.
+  - Not fully thread-safe: registry/table mutations are __lock-guarded,
+    but module loading runs outside the lock — two concurrent opens of
+    the SAME module may double-load (the single-threaded API contract
+    covers current usage; a reentrant init entry sees the registered
+    module).
+  - **AIX's libc.a does not export plain `strcmp`** (only millicode
+    ___strcmp64; docs/abi/crt0-64.md): kit-clang programs calling
+    strcmp with runtime args emit an import that cannot resolve from a
+    faithful libc.a. Probes/tests hand-roll equality instead.
+  - Constructor verification needs -O0 modules: clang drops unused
+    static constructors at -O1+ and constant-folds simple ones — the
+    "init=42" observation in libgreet (-O2) was a compile-time constant,
+    not evidence the ctor ran (the oracle's inference was unsound; real
+    ctor/dtor evidence is the -O0 kmod2/kmod3 modules, VM-verified).
 
 ## Atomicity: lwarx/stwcx. reservations
 
@@ -460,12 +600,13 @@ Verified on the real VM during the 2026-12-09 session (probes in
    § Pthread object layouts).
 6. Big-endian cond-seq and pipe/poll futex timing — verified by the VM
    threads run (cond wait/signal correct on real AIX).
+7. kloader-block containment and entry identification — probes
+   kloader-block (6/6 contained walk) and kblock-call (identification
+   sweep: no entry black-box callable; § Loader interface records the
+   ruling).
 
 Still open:
 
-- kloader-block: signal containment past the valid callback-table region,
-  and identification of which entries `dlopen`/`load` use (M2 work; see
-  § Loader interface).
 - Storage class of `__n_pthreads`/`__multi_threaded`: our libpthreads
   module exports them as `UA` (the real AIX list carries `RW`); the `UA`
   re-export resolves on the real loader (the VM threads run passed), but

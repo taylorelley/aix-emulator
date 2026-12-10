@@ -294,3 +294,59 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
   identification (M2); the dispatcher/aixemu-handler socket fixes and the
   runtime `net` test (in flight); the RW-vs-UA storage-class question on
   `__n_pthreads` in real libpthreads.
+
+### Phase note: M2 — the loader API (dlopen/load family, 2026-12-09, branch `dlopen`)
+
+What shipped (branch `dlopen`, 17 commits over `libpthreads`; all gates
+green under aixemu; VM-verified where noted):
+
+- **Mini-loader core** (`libc/src/aix/loader.c` + `loader.h`): aixlibc
+  loads XCOFF modules itself — open file, `<bigaf>` archive-member
+  extraction, mmap, XCOFF64 parse (text/data/bss/loader sections),
+  loader-section relocations (R_POS/R_NEG/R_RL/R_RLA), symbol table,
+  TOC, `__rtinit` init/fini entries. Format model: `aixemu/xcoff.c`
+  (our own code, same format); `__rtinit` layout measured from our
+  toolchain's linker output (docs/abi/aixemu.md § Module init/fini).
+- **Public API** over the core: `dlopen/dlsym/dlclose/dlerror` +
+  `load/loadbind/unload/loadquery` — the kloader-dl 13/13 oracle contract
+  set, reproducing under aixemu AND on the VM with our libs. The compat.c
+  stubs are gone; no aixemu changes were needed (the guest mini-loader
+  binds a loaded module's imports itself via a link-time-generated
+  running-libc self-export table — no second mapping, no duplicated
+  state; /unix imports of loaded modules stay unresolved in v1).
+- **Module identity + refcount** (VM-driven ruling): identity =
+  canonicalized path (realpath) + member; one handle = one reference;
+  the fini entries run when the LAST reference is released (IBM
+  refcount parity — VM verified with the kmodref probe: dtor once,
+  loadquery one record per module, handle reuse after close). A
+  load() reference is held by the module table and never released
+  (unload is a no-op), so after a load() the last dlclose does not run
+  fini. One record per module holds under the single-threaded loader
+  contract; two threads opening the same module for the first time
+  concurrently may still register two.
+- **Rejected routes (evidence-cited):** the system-loader callback
+  entries are NOT black-box callable (kblock-call: 14 entries × 7 shapes,
+  read-only loader region, r2-writing prologues — negative result,
+  VM-verified) and `/unix` kload poisons the process for public loader
+  calls (kload probe). Both recorded in docs/abi/aixlibc.md § Loader
+  interface (Ruling) and docs/abi/aixemu.md § User-space loader block.
+- **VM verification** (2026-12-09 session, m2-vm-results.md): kloader-dl
+  13/13 with our libs under LIBPATH (dlsym = dataorg+8 exact, catalog
+  dlerror verbatim, load idempotence + stale-errno, loadbind/unload/
+  loadquery); shlib `OK shlib (greet_count=2 plug(20)=42)`; threads
+  regression OK; refcount parity 11/11 (kmodref).
+- **Suite**: the shlib runtime test joined `tests/libc/run.sh` (14 PASS).
+- **Facts recorded** (docs/abi): AIX 64-bit function pointers ARE
+  function descriptors (clang's indirect-call sequence loads
+  entry/TOC from the pointer target); `__rtinit` layout; AIX's libc.a
+  does not export plain strcmp; clang drops/constant-folds simple
+  constructors at -O1+ (the "init=42" oracle inference was unsound —
+  real ctor/dtor evidence is the -O0 kmod2/kmod3 modules).
+
+Deferred (explicitly out of M2 scope): block callback 0 wiring in aixemu
+for IBM-libc guests (stretch; M4 candidate); guest fault delivery (M4);
+`/unix` imports of loaded modules (needs a guest-side kernel symbol
+source); pthread_setspecific/getspecific + TLS (separate milestone);
+32-bit (M5). Quirk flagged for PR-prep: a layout-sensitive BFD assertion
+(xcofflink.c:2973) hit one fresh-worktree build of an intermediate
+commit — no workaround was needed; re-verify builds after the rebase.

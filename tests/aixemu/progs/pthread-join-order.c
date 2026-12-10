@@ -30,7 +30,7 @@ static void *work(void *arg) {
 	int close(int) __asm__("close");
 	close(-1);                         /* kernel: errno = EBADF (9) */
 	if (*_Errno() != 9) errno_ok = 0;  /* the worker's own errno cell */
-	counter += (long)arg;
+	__atomic_fetch_add(&counter, (long)arg, __ATOMIC_SEQ_CST);   /* workers overlap */
 	return (void *)(long)arg;
 }
 int main(void) {

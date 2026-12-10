@@ -210,8 +210,8 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   gpr3 = argument, gpr13 = thread pointer, iar = entry; `errnop_addr` at
   +576 points at a word holding the address of the thread's errno cell, and
   the kernel stores the thread's errno there.
-- `thread_kill(tid, sig)` delivers `sig` to the one kernel thread `tid`.
-  Verified under aixemu (tests/aixemu/progs/kthread-sig.c): a SIGUSR1
+- `thread_kill(tid, sig)` delivers `sig` to the one kernel thread `tid`
+  *(assumed on AIX: observed under aixemu only)*. Verified under aixemu (tests/aixemu/progs/kthread-sig.c): a SIGUSR1
   thread_killed to a thread that has it blocked stays pending and runs that
   thread's handler when it unblocks, and the handler's `_thread_self()` is
   the target's id -- the delivery is thread-directed, not process-directed.
@@ -234,7 +234,8 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   does not check the sig-0 return value itself. The gate's spin cap bounds
   the damage if an AIX kernel ever differs.
 - `exit()` while other kernel threads run terminates the whole process with
-  the exit status. Verified under aixemu (tests/aixemu/progs/kthread-exit.c:
+  the exit status *(assumed on AIX: observed under aixemu only)*. Verified
+  under aixemu (tests/aixemu/progs/kthread-exit.c:
   four threads spinning on a flag, `exit(3)` -> status 3, no hang): the
   kernel's `_exit` is Linux `exit_group`, which ends every thread; a
   per-thread exit would leave the threads alive and the process hanging
@@ -346,7 +347,8 @@ loader resolves their `pthread_*` imports from our module, whose
   (stack size + detach state; `EINVAL` for a NULL object in a non-NULL
   slot). Defaults: stack size `TD_STACK` (256 KiB), detach state joinable.
   `pthread_attr_setstacksize` rejects
-  sizes below `PTHREAD_STACK_MIN` (16384, `sysroot/abi/macros.facts`).
+  sizes below `PTHREAD_STACK_MIN` (16384, `sysroot/abi/macros.facts`) and
+  sizes above `LONG_MAX` (the stored size is a `long`).
 - Stack size *(verified on the AIX 7.2 VM, probe kstack.c)*: AIX's default
   pthread attr is **196608 bytes (192 KiB)**; a thread created with a NULL
   attr reports **198792** via `pthread_getattr_np` — the only live-thread
@@ -357,7 +359,8 @@ loader resolves their `pthread_*` imports from our module, whose
   parity would be a one-line change to 196608.
 - Cancel state is inert in v1: there is no `pthread_cancel` and no
   cancellation point, so `pthread_setcancelstate` reports the constant
-  previous state (`PTHREAD_CANCEL_ENABLE`) and `pthread_testcancel` never
+  previous state (`PTHREAD_CANCEL_ENABLE`, 1 on AIX per
+  `sysroot/abi/macros.facts`) and `pthread_testcancel` never
   fires. `pthread_sigmask` forwards to the kernel's `sigprocmask`: every
   pthread is a kernel thread with its own mask, so the kernel call acts on
   the caller's mask; it returns 0 or the positive error number.

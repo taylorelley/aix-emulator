@@ -119,10 +119,14 @@ on TODO 2 (sockets).
       - Use a per-thread pipe with a waiter table keyed by address. Do not
         use `thread_tsleep`/`thread_twakeup`: their contract is not
         established (see the notes in `docs/abi/aixlibc.md`).
-      - Once that works, replace the no-op `__lock`/`__unlock`/`__synccall`
-        and `__clone` stubs in `libc/src/aix/thread.c` with musl's real
-        implementations. Set `libc.need_locks` when the first thread is
-        created.
+      - Once that works, replace the no-op `__lock`/`__unlock` and
+        `__clone` stubs in `libc/src/aix/thread.c` with real
+        implementations (done). Set `libc.need_locks` when the first thread
+        is created (done).
+      - [ ] `__synccall` is still a v1 stub: it runs the function on the
+        calling thread only, with no cross-thread synchronisation
+        (`libc/src/aix/thread.c`). Fine while nothing in the build needs
+        every thread to run it (setxid-style calls); revisit if one does.
 - [x] **AIX object layouts.** Programs use AIX's `<pthread.h>` static
       initializers, whose sizes and flag words are below. Map the AIX
       objects onto musl's internals with a lazy-initialised shadow, or use

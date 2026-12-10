@@ -220,9 +220,12 @@ mutex, cond, join, detach, TLS errno -- passes and is in
   `errnop_addr`.
 - `SYS_futex` (wait/wake) over per-thread pipes with a waiter table keyed
   by address; real LL/SC libc locks taken from the first thread create
-  (`libc.need_locks`); `__synccall`/`__clone` hooks completed.
+  (`libc.need_locks`); `__clone` hook completed. `__synccall` remains a
+  stub that runs the function on the calling thread only.
 - pthread mutex/once/spinlock/cond/rwlock/barrier directly on the AIX
-  object words: static-initializer flag word 2, live state in the other
+  object words: static-initializer flag word 2 (from the headers; that
+  AIX's own objects behave this way is *(assumed)* beyond the once flag
+  word, see docs/abi/aixlibc.md § Pthread object layouts), live state in the other
   words, 4-byte lock/seq words so the futex end agrees on either
   endianness (big-endian measured).
 - `libpthreads.a(shr_xpg5_64.o)` as a thin re-export module of libc's

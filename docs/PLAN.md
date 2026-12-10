@@ -72,33 +72,64 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] libm: static `libm.a` from musl `src/math` + `src/complex`, AIX fenv
       (math.h/complex.h/fenv.h fully provided)
 - [x] Compiler runtime: compiler-rt 18.1.8 builtins as `libgcc.a`
-- [ ] Remaining libc static members: `fstab_64`, `itrunc_64`, `longjmp_64`
-      (already covered by setjmp?), `vsaveres_64`; confirm what clang emits
-      calls to (e.g. `_savegpr*` / vector save/restore)
+- [x] Remaining libc static members (`fstab_64`, `itrunc_64`, `longjmp_64`,
+      `vsaveres_64`): corrected record (M7 assessment A1) — these are IBM
+      libc.a *static members* (XL-compiler internals: `itrunc` is an inlined
+      double→int helper, `longjmp` is covered by setjmp, the fstab family is
+      unreachable because we ship no `fstab.h`), **not importable libc
+      exports**. No aixkit-built object references any of IBM's 44 static
+      members, so there is nothing for our libc to provide. Effectively closed.
 - [x] Declared-but-missing functions resolved: llabs as a static member;
       libc dl_64/cthread_64/uchar_64, libiconv.a(shr4_64.o), libbsd.a(shr_64.o)
       stubs added; the 141 functions AIX does not provide are undeclared
       (sysroot/include-aix/UNDECLARE, tools/undeclare.py); check.sh fails on
       any new one
-- [ ] Resolve the 7 remaining macro differences (`RES_*` in resolv.h)
+- [x] Resolve the 7 remaining macro differences (`RES_*` in resolv.h) — done
+      (M7-a Task 0): the measured AIX values are in sysroot/abi/macros.facts
+      (RES_USE_INET6/ROTATE/NOCHECKNAME/KEEPTSIG/BLAST/EDNS0/DNSSEC).
 - [x] musl hook functions mapped to AIX: assert -> __assert_c99, SIGRTMIN/MAX
       constants, FLT_ROUNDS -> fp_read_rnd (only GNU-only stdio_ext/cpuset remain)
-- [ ] Kernel-facing structs left at musl layout (use AIX-internal types):
-      ifaddr, rtentry, arpreq, ifreq
+- [x] Kernel-facing structs left at musl layout (use AIX-internal types):
+      ifaddr, rtentry, arpreq, ifreq — done (M7-a Task 3): all four fixed to
+      the measured AIX layouts; the AIX-internal types are reproduced
+      faithfully (radix_node, rt_metrics_new, pmtu_isr, ...). Gated by
+      sysroot/abi/phase2.spec (381/381 vs the AIX reference).
 - [x] Measure `PTHREAD_*_INITIALIZER` byte patterns and match them in
       `pthread.h` (tools/initcheck.py, 4/4)
 - [x] Struct layout pass (tools/structscan.py, structgen.py, structfacts.py):
       40 named structs differed; 31 now AIX layout (sockaddr family, dirent,
       sigaction, termios, tm, utsname, addrinfo, flock, lconv, sigevent, IPC...)
-- [ ] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
-      __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo
+- [x] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
+      __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo —
+      done (M7-a Task 2; sigcontext already matched). All 8 user-facing
+      layouts fixed to the measured AIX values (phase2.spec 381/381).
+- [ ] 32-bit struct layouts for the Phase-2 structs: the fixes above are the
+      64-bit layouts. Several differ at 32-bit -- aiocb (88 vs 128),
+      ip_timestamp (12 vs 16), __res_state (840 vs 880), statfs (132 vs 176),
+      sysinfo (172 vs 344), ifaddr (52 vs 96), rtentry (200 vs 336); the rest
+      (acct, ar_hdr, seminfo, ifreq, arpreq) are identical. Measured in
+      docs/abi/phase2.md (§32-bit note); the M5 `32bit` sibling branch owns the
+      32-bit header work (left out of M7-a to stay independent of that branch).
 - [x] Typedef'd structs and common types (sysroot/abi/typedefs.spec, 52/54):
       siginfo_t (flat AIX fields), stack_t, fd_set, glob_t, regex_t, wordexp_t,
       posix_spawn*_t, sem_t (int), fpos_t (long), msghdr, cmsghdr, rusage
-- [ ] ucontext_t / mcontext_t (AIX embeds struct __jmpbuf; hand work)
+- [x] ucontext_t / mcontext_t — corrected record (M7 assessment A5): the AIX
+      layouts were **already in place** in bits/signal.h (ucontext_t 688 B
+      embedding struct __context64, struct __extctx; regression-checked by
+      sigcontext.spec 21/21 + extctx.spec 10/10). What remained was exposure +
+      the four functions, done in M7-a Task 4: AIX ships `<ucontext.h>` itself
+      as a thin `#include <sys/ucontext.h>` alias (guard `_H_UCONTEXT`), which
+      our `ucontext.h` mirrors; `<sys/ucontext.h>` declares getcontext /
+      setcontext / makecontext / swapcontext, provided as ENOSYS stubs (the
+      save/restore contract is undocumented; *(assumed)*, docs/abi/aixlibc.md).
 - [x] Hide declarations that AIX lacks (undeclare: compile error, as on AIX)
-- [ ] More libraries: export lists and stubs for libcrypt, libdl/`dlopen` (in
-      libc?), librt, libiconv, libodm, libperfstat; extend `mkref.sh` filesets
+- [ ] More libraries: libcrypt **done** (M7-a Task 4 — `libcrypt.a` remainder
+      archive; crypt/crypt_r/salt_len/max_history_size/encrypted_pw_passlen/
+      max_pw_passlen are already in libc.a, exactly as on AIX, so the archive
+      exports only the two libcrypt-only names `_valid_crypted`/`getpass_auto`;
+      docs/abi/aixlibc.md). libdl/`dlopen`: dl* is in libc.a, dlopen is M2.
+      librt: a dangling symlink in the AIX reference (non-item). libiconv:
+      built. Remaining: libodm, libperfstat; extend `mkref.sh` filesets.
 - [x] Complete libc.a from the installed VM (vm/fetch-ref.sh): 8 shared and
       44 static 64-bit members; static members we implement: string, setjmp,
       llabs (others are XL-compiler helpers or duplicate libm)

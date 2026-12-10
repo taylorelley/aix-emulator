@@ -227,6 +227,10 @@ on TODO 2 (sockets).
 
 - [ ] Build musl for `powerpc-ibm-aix` with 32-bit layouts. This needs a
       32-bit sysroot ABI pass, because most layouts differ from 64-bit.
+      (The Phase-2 struct layouts are done for 64-bit; several differ at
+      32-bit -- aiocb, ip_timestamp, __res_state, statfs, sysinfo, ifaddr,
+      rtentry -- measured in docs/abi/phase2.md §32-bit, and must be covered
+      by this pass.)
 - [ ] Needed so that 32-bit IBM tools (`echo`, `head`, `cat`) work under
       `LIBPATH` on the VM and under aixemu, which would also need 32-bit
       support (qemu-ppc).

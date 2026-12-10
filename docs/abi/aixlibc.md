@@ -146,8 +146,10 @@ oracle. Contracts:
   *not* report the needed length like Linux); in=4 → partial fill
   (`sin_len`/family/port written, addr left 0), out=16; in≥16 → full fill,
   out=16.
-- NULL `from`/`fromlen` is accepted on TCP and UDP, raw and public (data
-  still received, no fault).
+- NULL `from`/`fromlen` is accepted on TCP (raw and public) and on UDP
+  through the raw entry (data still received, no fault). The public
+  `recvfrom` on UDP with NULL is *(assumed)* the same: krecvfrom does not
+  probe that combination.
 - `getsockopt` read-backs are option-specific encodings (ksockopts): for
   the SOL_SOCKET boolean flags (SO_DEBUG, SO_REUSEADDR, SO_KEEPALIVE,
   SO_BROADCAST, SO_REUSEPORT) the value is **the option NUMBER when the
@@ -166,9 +168,13 @@ oracle. Contracts:
   (EINVAL).
 - AIX `EADDRINUSE` is **67** (matches `sysroot/abi/macros.facts`).
   SO_REUSEADDR/SO_REUSEPORT: `setsockopt` succeeds and the kernel stores the
-  option (read-back = the option number), but on AIX 7.2 they do **not**
-  permit two live binds to the same addr:port — a second bind with either
-  option set still fails with EADDRINUSE (TCP and UDP).
+  option (read-back = the option number). Whether they permit two live
+  binds to the same addr:port is *(assumed)* not: the 2026-12-09 run saw
+  the second bind fail with EADDRINUSE, but a socket bound without either
+  option still held the port during those binds, and TCP SO_REUSEPORT was
+  not tried. ksockopts now runs each case on fresh sockets and a fresh
+  port (UDP and TCP, with neither, SO_REUSEADDR, SO_REUSEPORT); re-run it
+  on the VM to settle this.
 
 ## Clocks
 
@@ -220,10 +226,13 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
   on AIX -- the sig-0 semantics have not been observed on the VM (the VM
   threads runs predate the death gate); exercise it in the VM regression:
   `thread_kill(dead_tid, 0)` must fail with ESRCH, and a live tid must
-  return 0. Under aixemu the behaviour is verified by the threads test's
-  recycle churn (330/330 runs): `tgkill(tid, 0)` reports ESRCH after
-  `thread_terminate`, and the gate's spin cap bounds the damage if an
-  AIX kernel ever differs.
+  return 0. Under aixemu, `thread_terminate` clears the thread's table
+  entry and `thread_kill` on a cleared id fails with ESRCH from that table
+  without calling `tgkill` (aixemu/ext.c); `tgkill(tid, 0)` is used only
+  while the entry is live. The threads test's recycle churn (330/330 runs)
+  checks that every churned thread completes with the gate in place; it
+  does not check the sig-0 return value itself. The gate's spin cap bounds
+  the damage if an AIX kernel ever differs.
 - `exit()` while other kernel threads run terminates the whole process with
   the exit status. Verified under aixemu (tests/aixemu/progs/kthread-exit.c:
   four threads spinning on a flag, `exit(3)` -> status 3, no hang): the
@@ -239,9 +248,13 @@ committed in `libc/abi/pthread_objects.facts`. Each sync object is a struct of
 `long` words (64-bit); the static-initializer flag is a single word set to
 `_PTH_FLAGS_INIT` (= `_PTH_FLAGS_INIT64` = 2). The flag word and value below
 are read from the header initializers. Behaviour on real AIX is verified for
-the mutex, cond and once objects (VM `threads` run, 2026-12-09 — a
-statically initialised mutex locks/unlocks and statically initialised
-cond/once work); the rwlock flag word remains measured-from-headers only.
+the once flag word (VM `threads` run, 2026-12-09: the test sets
+PTHREAD_ONCE_INIT's word[5] = 2 by hand and `pthread_once` runs the routine
+exactly once). The mutex and cond static initializers are *(assumed)*: that
+run initialises both with `pthread_mutex_init`/`pthread_cond_init`, so it
+exercises only the zero lock word and the cond sequence, not the
+`PTHREAD_MUTEX_INITIALIZER`/`PTHREAD_COND_INITIALIZER` flag words. The
+rwlock flag word remains measured-from-headers only.
 
 | Type | Size (B) | Word array (private header) | Flag word | Static initializer |
 |---|---|---|---|---|
@@ -308,13 +321,18 @@ loader resolves their `pthread_*` imports from our module, whose
   per-thread state is the td behind r13, not ELF TLS).
 - crt0 hook chain (`docs/abi/crt0-64.md`): `libpthreads.a(init_64.o)` calls
   `__pth_init(a, b, (int)c, __pthread)` via the `__pth_init_routine` hook.
-  **The firing is verified on the AIX 7.2 VM** (probes kpth-fire.c — three
-  variants including one linked against IBM's real `init_64.o` — and
-  pth-hooks under `LIBPATH`): the loader/crt0 path calls
-  `__pth_init_routine` automatically and unconditionally at startup, before
-  main, even in a plain binary with no pthreads import; observed arguments
-  `(0, 0x110000768, 2)`. Our module's `__pth_init`/`__pthread` resolve and
-  are called on the VM. Our `__pth_init` records nothing — all state is set
+  **The firing of the hook slot is verified on the AIX 7.2 VM** (kpth-fire.c
+  variant A, which defines its own `__pth_init_routine`): the loader/crt0
+  path calls `__pth_init_routine` automatically and unconditionally at
+  startup, before main, even in a plain binary with no pthreads import;
+  observed arguments `(0, 0x110000768, 2)`. Our module's
+  `__pth_init`/`__pthread` resolve and are callable on the VM (pth-hooks
+  under `LIBPATH` calls them directly). That startup reaches our
+  `__pth_init` through the kit's `init_64.o` on its own is *(assumed)*:
+  pth-hooks calls it directly, and kpth-fire's intercept variant (B2)
+  supplies its own `__pth_init` and, as first documented, extracted the
+  kit's open `init_64.o` rather than IBM's (the build line now takes it
+  from `private/vm-ref/libpthreads.a`). Our `__pth_init` records nothing — all state is set
   up lazily at the first `pthread_create` — and `__pthread` is a zeroed
   16-word blob; both remain sufficient. Not established: the
   IBM-internal `__pth_init` semantics (nothing in v1 needs them). Note:
@@ -423,7 +441,8 @@ Verified on the real VM during the 2026-12-09 session (probes in
    SIGSEGV observed).
 2. crt0 hook chain — probes kpth-fire.c and pth-hooks: the loader fires
    `__pth_init_routine` at startup and our `__pth_init`/`__pthread` resolve
-   and are called (see § libpthreads).
+   and are callable; the automatic call of our `__pth_init` through the
+   kit's `init_64.o` is *(assumed)* (see § libpthreads).
 3. Default pthread stack size — probe kstack.c: AIX default attr 196608
    (192 KiB), NULL-attr thread 198792 via `pthread_getattr_np`, usable
    ≥ 200704 / < 202752, no on-demand growth. Our `TD_STACK` 262144 is
@@ -432,9 +451,10 @@ Verified on the real VM during the 2026-12-09 session (probes in
 4. `build/runtime/threads` on the VM with `LIBPATH` pointing at our
    libraries — passes: `OK threads (counter=6 mutex=40000 once=1 cond=1
    detach=1 tls=1 reclaim=1)`.
-5. Static-initializer flag words and the lock-word-zero assumption —
-   verified by the VM threads run (a statically initialised mutex locks
-   and unlocks on real AIX).
+5. The once static-initializer flag word and the lock-word-zero assumption —
+   verified by the VM threads run; the mutex and cond static-initializer
+   flag words are *(assumed)* (the run initialises both explicitly; see
+   § Pthread object layouts).
 6. Big-endian cond-seq and pipe/poll futex timing — verified by the VM
    threads run (cond wait/signal correct on real AIX).
 

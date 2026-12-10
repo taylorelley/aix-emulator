@@ -137,6 +137,35 @@ static long k_brk(long addr)
 
 static long usl_term_mods(long block);
 
+/* The program's __rtinit table: the AIX loader's module initialisation
+ * data (docs/abi/aixemu.md). -binitfini links record the static
+ * constructors there (aixkit's -bcdtors emulation and AIX ld alike).
+ * Layout, offsets 32-bit: +8 the init entry's offset from the table
+ * (0: none), +0xC the fini entry's, +0x10 the function descriptor size
+ * (16). An entry is {function descriptor address -- relocated at load,
+ * name offset, flags}. */
+static u64 rtinit_table(void)
+{
+	struct module *exe = module_exe();
+	return exe ? module_symbol_addr(exe, "__rtinit") : 0;
+}
+
+/* Run one __rtinit entry through its function descriptor, as the AIX
+ * loader does around main (init) and at exit (fini). off_field: 8 =
+ * init, 0xC = fini. */
+static void rtinit_run(u64 table, u32 off_field)
+{
+	u64 off = *(u32 *)(table + off_field);
+	if (!off)
+		return;
+	u64 desc = *(u64 *)(table + off);
+	if (!desc)
+		return;
+	if (trace)
+		eprintf("[init] rtinit %s entry %lx\n", off_field == 8 ? "init" : "fini", desc);
+	aixemu_call_desc(desc);
+}
+
 /* getuidx/getgidx(which): AIX ID_EFFECTIVE 1, ID_REAL 2, ID_SAVED 4, ID_LOGIN 8 */
 static long k_getuidx(long which) { return lsys0(which == 1 ? SYS_geteuid : SYS_getuid); }
 static long k_getgidx(long which) { return lsys0(which == 1 ? SYS_getegid : SYS_getgid); }
@@ -403,8 +432,12 @@ static u64 usl_callbacks[32];
 
 static long usl_term_mods(long block)
 {
+	(void)block;
 	if (trace)
 		eprintf("[init] usl: terminate modules\n");
+	u64 t = rtinit_table();
+	if (t)
+		rtinit_run(t, 0x0c); /* fini entry: static destructors */
 	return 0;
 }
 
@@ -448,7 +481,8 @@ void kernel_start(long argc, char **argv, char **envp, u64 data_end)
 /* The r19 routine (AIX: usl_exec_init_mods in the user-space loader): crt0
  * calls it with (r18 context, &__n_pthreads, &__mod_init, malloc hook,
  * &crt0_data). On AIX it first calls libc's __mod_init(4) and (5), then runs
- * module initialisation. */
+ * module initialisation: the program's __rtinit init entry (static
+ * constructors, docs/abi/aixemu.md) before main. */
 typedef long fn1(long);
 static long usl_exec_init_mods(long ctx, long n_pthreads, long mod_init, long hook, long crt0_data)
 {
@@ -457,6 +491,9 @@ static long usl_exec_init_mods(long ctx, long n_pthreads, long mod_init, long ho
 		eprintf("[init] __mod_init(4), __mod_init(5)\n");
 	((fn1 *)mod_init)(4);
 	((fn1 *)mod_init)(5);
+	u64 t = rtinit_table();
+	if (t)
+		rtinit_run(t, 0x08);
 	return 0;
 }
 

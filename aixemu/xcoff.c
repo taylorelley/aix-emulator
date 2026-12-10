@@ -47,6 +47,7 @@ struct module {
 };
 
 static struct module *modules;
+static struct module *exe; /* the program image (load_module ... is_exe) */
 
 static u16 be16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
 static u32 be32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
@@ -323,6 +324,8 @@ struct module *load_module(const char *spec, int is_exe)
 	map_module(m, is_exe);
 	m->next = modules; /* register before dependencies (cycles) */
 	modules = m;
+	if (is_exe)
+		exe = m;
 
 	for (int i = 1; i < m->nimp; i++) {
 		const char *b = m->imp_base[i];
@@ -344,6 +347,23 @@ struct module *load_module(const char *spec, int is_exe)
 u64 module_entry(struct module *m)
 {
 	return m->entry_desc + m->ddelta;
+}
+
+/* The program image (the module loaded with is_exe): kernel.c's exec
+ * initialisation reads the __rtinit table from it (docs/abi/aixemu.md). */
+struct module *module_exe(void)
+{
+	return exe;
+}
+
+/* Runtime address of a data symbol the module defines, or 0 when it does
+ * not. Imports (L_IMPORT) are not returned: callers want definitions. */
+u64 module_symbol_addr(struct module *m, const char *name)
+{
+	for (int i = 0; i < m->nsyms; i++)
+		if (!(m->syms[i].type & L_IMPORT) && !strcmp(m->syms[i].name, name))
+			return m->syms[i].value + sdelta(m, m->syms[i].scnum);
+	return 0;
 }
 
 void module_where(u64 a, char *buf, size_t n)

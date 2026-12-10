@@ -34,6 +34,22 @@ to descriptors of C functions in the loader.
 &crt0_data)`; on AIX it calls `__mod_init(4)` then `__mod_init(5)` before
 module initialisation.
 
+## `__rtinit` (module initialisation table)
+
+The program image's loader section may define `__rtinit` (XTY_LD loader
+data): the `-binitfini` init/fini table that `-bcdtors` links record the
+static constructors in (aixkit's emulation and AIX ld use the same
+convention). Layout, offsets 32-bit: `+8` the init entry's offset from the
+table (0: none), `+0xC` the fini entry's, `+0x10` the function descriptor
+size (16). An entry is `{function descriptor address -- relocated at
+load, name offset, flags}`. The exec initialisation routine runs the init
+entry before `main`; termination runs the fini entry at exit, via the
+loader block's +80 callback. Observed: init before `main` verified by the
+AIX VM `ctors` test (and under aixemu after the fix); IBM-linked binaries
+(ls, ksh93, make) do not define `__rtinit`. Layout per the `-binitfini`
+convention (binutils' AIX backend); the fini-at-exit half is *(assumed)*
+from that convention and the +80 contract, not yet VM-verified.
+
 ## Millicode (absolute addresses, entered by `bla` with the caller's TOC)
 
 `___memcmp64` 0xd200, `___strstr64` 0xd600, `___memccpy64` 0xda00,

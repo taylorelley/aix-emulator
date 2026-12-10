@@ -83,12 +83,18 @@ two through from the kernel as AIX does; treated as the n-variants
 
 - **sockaddr**: AIX is `{u8 sa_len, u8 sa_family, ...}`, Linux
   `{u16 sa_family (big-endian), ...}`; every family is < 256 on both.
+  `AF_INET6` differs (AIX 24, Linux 10; macros.facts) and is translated in
+  the `socket` domain and in the family byte of input and output
+  addresses; `AF_UNSPEC`/`AF_UNIX`/`AF_INET` (0/1/2) are equal; other
+  families pass through untranslated.
   Input addresses (bind/connext/sendto/sendmsg `msg_name`) are converted
   into a stack copy — the caller's buffer is not modified; output addresses
   (accept1/ngetsockname/ngetpeername/recvfrom/recvmsg) get the `sa_len`
   byte restored to the actual length (BSD convention; VM probe: len=16
-  in/out). A `sockaddr_un` addrlen is capped to Linux's 110 bytes (Linux
-  rejects a larger one with EINVAL; an AIX `sockaddr_un` is 1026).
+  in/out). Output writes stay within the caller's length (a zero-length
+  buffer is not touched). A `sockaddr_un` addrlen is capped to Linux's
+  110 bytes (Linux rejects a larger one with EINVAL; an AIX `sockaddr_un`
+  is 1025).
 - **msghdr**: the layouts DIFFER. AIX is 48 bytes (msg_iovlen `int` at
   +24, msg_controllen `unsigned` at +40, msg_flags `int` at +44); the
   kernel/qemu struct is 56 bytes (msg_iovlen 8 bytes at +24,
@@ -105,16 +111,27 @@ two through from the kernel as AIX does; treated as the n-variants
 - `_ensendmsg` and `_erecvmsg` are imported by AIX's libc but are not in
   kernel.h (our libc never binds them); unimplemented — not a gap.
 - **options**: AIX `SO_*` numbers differ from Linux (sysroot `sys/socket.h`
-  AIX-marked values); aixemu translates them (`SO_REUSEADDR` 4→2,
-  `SO_KEEPALIVE` 8→9, `SO_TYPE` 4104→3, `SO_ERROR` 4103→4, ...).
+  AIX-marked values); aixemu translates them to the powerpc64 numbers
+  (`SO_REUSEADDR` 4→2, `SO_KEEPALIVE` 8→9, `SO_TYPE` 4104→3, `SO_ERROR`
+  4103→4, `SO_RCVTIMEO` 4102→18, `SO_TIMESTAMPNS` 4106→35, ...; powerpc64
+  differs from generic Linux for `SO_RCVLOWAT`..`SO_SNDTIMEO`, 16-19).
   `SOL_SOCKET` is 0xffff on AIX, 1 on Linux; the `IPPROTO_*` levels are
-  identical. Unknown options pass through. `getsockopt` read-backs follow
+  identical, and only `SOL_SOCKET` options are translated (protocol-level
+  options such as `TCP_MAXSEG` 2 pass through). Unknown options pass
+  through. A `SO_ERROR` read-back is an errno and is translated to the AIX
+  value. `getsockopt` read-backs follow
   Linux semantics (the set value); the real AIX kernel returned the option
   number for some (VM probe: `SO_REUSEADDR` val=4, `SO_KEEPALIVE` val=8) —
   recorded, not chased. Value layouts pass through: `struct timeval` is the
-  same on both; `struct linger` is not (AIX 2×short, Linux 2×int).
-- **flags**: `MSG_*` values are identical on both (macros.facts) except
-  `MSG_NOSIGNAL`: AIX 256, Linux 0x4000 (translated).
+  same on both, and so is `struct linger` (2×int; typedefs.facts: size 8,
+  align 4).
+- **flags**: `MSG_OOB`/`MSG_PEEK`/`MSG_DONTROUTE` (1/2/4) are equal; the
+  others differ (AIX → Linux, macros.facts vs musl `sys/socket.h`):
+  `MSG_EOR` 8→0x80, `MSG_TRUNC` 16→0x20, `MSG_CTRUNC` 32→0x8,
+  `MSG_WAITALL` 64→0x100, `MSG_NOSIGNAL` 256→0x4000, `MSG_WAITFORONE`
+  512→0x10000. aixemu translates input flags on every send/recv call and
+  `msg_flags` back after `_enrecvmsg`. Unlisted AIX input bits pass
+  through unchanged; unlisted Linux output bits are dropped.
 - **`_enrecvfrom` sender address**: the real AIX kernel did NOT fill it
   (VM probe: `*fromlen` stayed 0), and Linux TCP `recvmsg` does not either
   (`msg_namelen` stays 0; measured on kernel 6.14, both ends of a connected

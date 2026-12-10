@@ -17,7 +17,7 @@ int trace;
 static int strict;
 
 /* ---------------------------------------------------------------- errno */
-static int aix_errno_of(long linux_errno)
+int aix_errno_of(long linux_errno)
 {
 	/* VM observation (2026-12-09, vm-probe-evidence.md corrected entry):
 	 * connect-to-closed-loopback-port returned errno 78 (ETIMEDOUT) twice

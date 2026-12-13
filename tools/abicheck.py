@@ -3,6 +3,13 @@
 
     abicheck.py SPEC --sysroot DIR                    print "<probe> = <value>" facts
     abicheck.py SPEC --sysroot DIR --expect FACTS     compare against a facts file
+    abicheck.py SPEC --sysroot DIR -m32               measure the 32-bit ABI
+
+-m32 measures against 32-bit-capable (biarch) headers, e.g. the AIX reference
+tree:  abicheck.py sysroot/abi/abi32/core.spec -m32 --sysroot private/sysroot
+The facts live in sysroot/abi/abi32/ (docs/abi/abi32.md); the open sysroot's
+headers are 64-bit-shaped until the 32-bit header work lands, so -m32 against
+build/sysroot measures the open headers' 32-bit interpretation, not AIX truth.
 
 SPEC lines (# comments allowed):
     define NAME[=VAL]            predefine a macro before the includes
@@ -25,7 +32,8 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clangvals  # noqa: E402
 
-TARGET = 'powerpc64-ibm-aix'
+TARGET64 = 'powerpc64-ibm-aix'
+TARGET32 = 'powerpc-ibm-aix'
 
 
 def parse_spec(path):
@@ -64,10 +72,10 @@ def source(defines, includes, exprs):
     return '\n'.join(lines) + '\n'
 
 
-def compile_values(sysroot, defines, includes, exprs, work):
+def compile_values(sysroot, target, defines, includes, exprs, work):
     src, asm = os.path.join(work, 'p.c'), os.path.join(work, 'p.s')
     open(src, 'w').write(source(defines, includes, exprs))
-    r = subprocess.run(['clang', f'--target={TARGET}', f'-isysroot{sysroot}', '-w', '-S', '-O0',
+    r = subprocess.run(['clang', f'--target={target}', f'-isysroot{sysroot}', '-w', '-S', '-O0',
                         src, '-o', asm], capture_output=True, text=True)
     if r.returncode != 0:
         return None, r.stderr
@@ -77,18 +85,18 @@ def compile_values(sysroot, defines, includes, exprs, work):
     return vals, None
 
 
-def measure(sysroot, defines, includes, probes):
+def measure(sysroot, target, defines, includes, probes):
     with tempfile.TemporaryDirectory(prefix='abicheck.') as work:
-        vals, err = compile_values(sysroot, defines, includes, [e for _, e in probes], work)
+        vals, err = compile_values(sysroot, target, defines, includes, [e for _, e in probes], work)
         if vals is not None and len(vals) == len(probes):
             return {name: v for (name, _), v in zip(probes, vals)}, None
         # Header set itself must compile; otherwise fall back to per-probe isolation.
-        base, base_err = compile_values(sysroot, defines, includes, ['0'], work)
+        base, base_err = compile_values(sysroot, target, defines, includes, ['0'], work)
         if base is None:
             return None, base_err
         out = {}
         for name, e in probes:
-            v, _ = compile_values(sysroot, defines, includes, [e], work)
+            v, _ = compile_values(sysroot, target, defines, includes, [e], work)
             out[name] = v[0] if v else 'MISSING'
         return out, None
 
@@ -98,15 +106,19 @@ def main():
     ap.add_argument('spec')
     ap.add_argument('--sysroot', required=True)
     ap.add_argument('--expect')
+    ap.add_argument('-m32', '--m32', action='store_true',
+                    help='measure the 32-bit ABI (target powerpc-ibm-aix); '
+                         'needs 32-bit-capable headers, e.g. private/sysroot')
     a = ap.parse_args()
 
+    target = TARGET32 if a.m32 else TARGET64
     defines, includes, probes = parse_spec(a.spec)
-    facts, err = measure(a.sysroot, defines, includes, probes)
+    facts, err = measure(a.sysroot, target, defines, includes, probes)
     if facts is None:
         sys.exit(f'headers do not compile against {a.sysroot}:\n{err}')
 
     if not a.expect:
-        print(f'# {os.path.basename(a.spec)} measured with clang --target={TARGET}')
+        print(f'# {os.path.basename(a.spec)} measured with clang --target={target}')
         for name, v in facts.items():
             print(f'{name} = {v}')
         return

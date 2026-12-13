@@ -1,0 +1,25 @@
+# 32-bit locale object ABI facts -- M5 task 3 VM measurement (formalized
+# M5 task 6). AIX 7.2 TL4 SP2, 32-bit target against the reference headers
+# (private/sysroot/usr/include/sys/localedef.h):
+#   python3 tools/abicheck.py sysroot/abi/abi32/locale.spec -m32 \
+#       --sysroot private/sysroot --expect sysroot/abi/abi32/locale.facts
+# _LC_ctype_t 80 bytes / _LC_charmap_t 108 bytes at 32-bit (64-bit: 144/160
+# -- do NOT transfer). wchar_t is 2 bytes at 32-bit, so min_wc/max_wc are
+# wchar_t and the upper/lower case tables are wchar_t-wide. The class-mask
+# bits (A_ALPHA 0x1 ... A_XDIGIT 0x800) are width-invariant
+# (sysroot/abi/localedef.facts). libc/src/aix/locale.c mirrors these.
+sizeof _LC_ctype_t = 80
+sizeof _LC_charmap_t = 108
+offsetof _LC_ctype_t min_wc = 36
+offsetof _LC_ctype_t max_wc = 38
+offsetof _LC_ctype_t upper = 40
+offsetof _LC_ctype_t lower = 44
+offsetof _LC_ctype_t mask = 48
+offsetof _LC_ctype_t qmask = 52
+offsetof _LC_ctype_t qidx = 56
+offsetof _LC_ctype_t nclasses = 60
+offsetof _LC_charmap_t cm_csname = 76
+offsetof _LC_charmap_t cm_mb_cur_max = 80
+offsetof _LC_charmap_t cm_mb_cur_min = 84
+offsetof _LC_charmap_t cm_max_disp_width = 88
+offsetof _LC_charmap_t cm_cstab = 92

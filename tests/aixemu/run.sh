@@ -67,4 +67,11 @@ if "$root/tests/runtime/build.sh" >"$work/runtime-build.log" 2>&1 && [[ -f "$roo
 else
   echo "FAIL klbc fixture (tests/runtime/build.sh)"; sed 's/^/  | /' "$work/runtime-build.log"; fail=1
 fi
+# M5 32-bit execution gate (hello + k32 probes + the 32-bit tool equivalents
+# under qemu-ppc via the width-dispatched aixemu32). Self-skipping when the
+# 32-bit stack (qemu-ppc, aixemu32, the kit, build/libc32) is not built, so
+# it is safe to wire unconditionally; not part of the CI build matrix (CI
+# builds no emulator) -- run it locally after vm/build-qemu.sh +
+# aixemu/build.sh + libc/build.sh --target=powerpc-ibm-aix + tools/mkkit.sh.
+if "$root/tests/aixemu/progs/exec32.sh"; then :; else fail=1; fi
 exit $fail

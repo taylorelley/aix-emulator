@@ -23,8 +23,9 @@ enum {
 	A_XDIGIT = 0x800,
 };
 
-struct objhdl { void *obj, *method, *pad; };   /* 24 bytes */
+struct objhdl { void *obj, *method, *pad; };   /* 24 bytes (64-bit); 12 at 32-bit */
 
+#ifdef __64BIT__
 /* _LC_ctype_t, 144 bytes */
 struct lc_ctype {
 	char core[56];
@@ -53,10 +54,46 @@ struct lc_charmap {
 };
 _Static_assert(sizeof(struct lc_charmap) == 160, "_LC_charmap_t");
 _Static_assert(__builtin_offsetof(struct lc_charmap, mb_cur_max) == 104, "mb_cur_max");
+#else
+/* 32-bit measurements (M5 task 3: abicheck -m32 against the AIX 7.2
+ * reference headers, sys/localedef.h): _LC_ctype_t 80 bytes, _LC_charmap_t
+ * 108 bytes. wchar_t is 2 bytes at 32-bit, so min/max_wc are wchar_t and
+ * the upper/lower case tables below must be wchar_t-wide too (the program
+ * macros read them as wchar_t). */
+struct lc_ctype {
+	char core[36];
+	wchar_t min_wc, max_wc;      /* 36, 38 */
+	const wchar_t *upper, *lower;/* 40, 44 */
+	const unsigned *mask;        /* 48 */
+	const unsigned *qmask;       /* 52 */
+	const unsigned char *qidx;   /* 56 */
+	unsigned char nclasses;      /* 60 */
+	void *classnms;              /* 64 */
+	void *loc_rec, *meth, *data; /* 68, 72, 76 */
+};
+_Static_assert(sizeof(struct lc_ctype) == 80, "_LC_ctype_t (32-bit)");
+_Static_assert(__builtin_offsetof(struct lc_ctype, mask) == 48, "mask");
+
+struct lc_charmap {
+	char core[76];
+	const char *csname;          /* 76 */
+	size_t mb_cur_max;           /* 80 (size_t is 4 bytes at 32-bit) */
+	size_t mb_cur_min;           /* 84 */
+	unsigned char max_disp_width;/* 88 */
+	const unsigned char *cstab;  /* 92 */
+	void *loc_rec, *meth, *data; /* 96, 100, 104 */
+};
+_Static_assert(sizeof(struct lc_charmap) == 108, "_LC_charmap_t (32-bit)");
+_Static_assert(__builtin_offsetof(struct lc_charmap, mb_cur_max) == 80, "mb_cur_max");
+#endif
 
 /* Index 256 is valid for the macros (_VALC: 0 <= c <= 256); keep it zero. */
 static unsigned ctype_mask[257 + 1];
+#ifdef __64BIT__
 static int ctype_upper[257 + 1], ctype_lower[257 + 1];
+#else
+static wchar_t ctype_upper[257 + 1], ctype_lower[257 + 1];
+#endif
 static const unsigned qmask_none[1];
 static const unsigned char qidx_none[1];
 static struct lc_ctype ctype_obj = {

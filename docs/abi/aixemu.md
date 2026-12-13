@@ -143,15 +143,20 @@ two through from the kernel as AIX does; treated as the n-variants
   (Linux takes the BSD `u_char` or an int), and `struct ip_mreq`/`struct
   ipv6_mreq` (BSD and RFC 3493 layouts, as on Linux *(assumed)*).
   Converted: `SO_RCVTIMEO`/`SO_SNDTIMEO` take a `struct timeval`, which
-  DIFFERS: AIX 64-bit is 16 bytes with an `int` `tv_usec` at +8 and 4
-  bytes of padding (typedefs.facts size 16, align 8; alltypes.facts
-  `suseconds_t` is `int`), Linux ppc64 has a `long` `tv_usec`. aixemu
-  converts both ways; setsockopt with an optlen under 16 fails EINVAL (as
-  Linux does for its own struct) *(assumed)*, and getsockopt writes at
-  most the caller's optlen and reports what it wrote (16 for a full
-  buffer). A `SO_ERROR` read-back is an errno and is translated to the AIX
-  value. Not mapped: the `ip_mreq_source` options (AIX order multiaddr,
-  sourceaddr, interface per sysroot `structs/ip_mreq_source.h`; Linux puts
+  DIFFERS at 64-bit: AIX 64-bit is 16 bytes with an `int` `tv_usec` at +8
+  and 4 bytes of padding (typedefs.facts size 16, align 8; alltypes.facts
+  `suseconds_t` is `int`), Linux ppc64 has a `long` `tv_usec`. At 32-bit
+  both are 8 bytes (abi32/alltypes.facts: `time_t` and `suseconds_t` are
+  4 bytes; Linux ppc32 likewise), so aixemu passes the value through
+  unchanged there. At 64-bit aixemu converts both ways; setsockopt with
+  an optlen under 16 fails EINVAL (as Linux does for its own struct)
+  *(assumed)*, and getsockopt truncates to the caller's optlen and
+  reports what it wrote (16 for a full buffer) *(assumed)* — the AIX
+  behaviour for an under-size buffer is unrecorded, and Linux itself
+  EINVALs an optlen under 16. A `SO_ERROR` read-back is an errno and is
+  translated to the AIX value. Not mapped: the `ip_mreq_source` options
+  (AIX order multiaddr, sourceaddr, interface per sysroot
+  `structs/ip_mreq_source.h`; Linux puts
   interface second), `IPV6_ADDRFORM` (its value is an address family),
   and the `IP_RECV*`/`IPV6_RECV*`/`IPV6_PKTINFO`-style options, whose data
   arrives as control messages aixemu does not convert (`SO_TIMESTAMPNS`
@@ -164,8 +169,10 @@ two through from the kernel as AIX does; treated as the n-variants
   others differ (AIX → Linux, macros.facts vs musl `sys/socket.h`):
   `MSG_EOR` 8→0x80, `MSG_TRUNC` 16→0x20, `MSG_CTRUNC` 32→0x8,
   `MSG_WAITALL` 64→0x100, `MSG_NOSIGNAL` 256→0x4000, `MSG_WAITFORONE`
-  512→0x10000. aixemu translates input flags on every send/recv call and
-  `msg_flags` back after `_enrecvmsg`. Unlisted AIX input bits are
+  512→0x10000, `MSG_NOERROR` 4096→0x4000 (the Linux bit is shared with
+  `MSG_NOSIGNAL`, by direction). aixemu translates input flags on every
+  send/recv call and `msg_flags` back after `_enrecvmsg`. Unlisted AIX
+  input bits are
   dropped (passing them through would set unrelated Linux flags: 0x800 is
   `MSG_CONFIRM`, 0x8000 `MSG_MORE`); unlisted Linux output bits are
   dropped too.

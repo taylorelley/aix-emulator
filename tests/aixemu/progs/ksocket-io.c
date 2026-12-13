@@ -345,7 +345,11 @@ int main(void)
 	 * 0, nothing written (docs/abi/aixlibc.md, Sockets). aixemu fills it
 	 * from getpeername, following the AIX capacity rule recorded for UDP:
 	 * only the first 4 bytes written (sin_len 16, family, port), *fromlen
-	 * reports the full 16. Accept either; nothing past 4 bytes may change. */
+	 * reports the full 16. Accept either; nothing past 4 bytes may change.
+	 * A third outcome — *fromlen unchanged at 4, nothing written — is
+	 * *(assumed)*: the in=4 connected-TCP case is unprobed on AIX (the VM
+	 * probe is still owed), so accept it too rather than fail either side
+	 * on a guess. */
 	{
 		char fbuf[8];
 		struct sockaddr_in tiny;
@@ -364,10 +368,11 @@ int main(void)
 		e = errno;
 		ck(n == 4 && !memcmp(fbuf, "cap!", 4) && tiny.sin_addr.s_addr == 0
 		     && ((tlen == 0 && tb[0] == 0 && tb[1] == 0)
+		         || (tlen == 4 && tb[0] == 0 && tb[1] == 0)
 		         || (tlen == sizeof tiny && tb[0] == sizeof tiny
 		             && tiny.sin_family == AF_INET)),
 		   "_enrecvfrom cap: r=%ld errno=%d len=%u sa=[%u,%u] addr=0x%08x"
-		   " (want len 0 untouched, or 16 with 4 bytes filled)",
+		   " (want len 0 or 4 untouched, or 16 with 4 bytes filled)",
 		   n, e, tlen, tb[0], tb[1], tiny.sin_addr.s_addr);
 	}
 

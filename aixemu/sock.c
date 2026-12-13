@@ -192,6 +192,8 @@ static const u32 msg_map[][2] = { /* AIX, Linux */
 	{64, 0x100},    /* MSG_WAITALL */
 	{256, 0x4000},  /* MSG_NOSIGNAL */
 	{512, 0x10000}, /* MSG_WAITFORONE */
+	{4096, 0x4000}, /* MSG_NOERROR (shares the Linux bit with MSG_NOSIGNAL,
+	                 * by direction: send vs recv) */
 };
 #define NMSG (sizeof msg_map / sizeof msg_map[0])
 
@@ -463,25 +465,36 @@ static long so_level(long lev)
 }
 
 /* SO_SNDTIMEO/SO_RCVTIMEO (AIX 4101/4102) take a struct timeval, which
- * differs: AIX 64-bit is 16 bytes with an int tv_usec at +8 and 4 bytes of
- * padding (typedefs.facts: size 16, align 8; alltypes.facts: suseconds_t is
- * int); Linux ppc64 has a long tv_usec at +8. */
+ * differs at 64-bit: AIX 64-bit is 16 bytes with an int tv_usec at +8 and 4
+ * bytes of padding (typedefs.facts: size 16, align 8; alltypes.facts:
+ * suseconds_t is int); Linux ppc64 has a long tv_usec at +8. At 32-bit both
+ * are 8 bytes (abi32/alltypes.facts: time_t and suseconds_t are 4 bytes;
+ * Linux ppc32 timeval likewise), so the value passes through unchanged.
+ * Guest width equals loader width (build.sh builds both loaders), hence
+ * __SIZEOF_LONG__ selects. */
+static int is_timeo(long lev, long opt)
+{
+	return lev == 0xffff && (opt == 4101 || opt == 4102);
+}
+
+#if __SIZEOF_LONG__ == 8
 struct aix_timeval {
 	i64 sec;
 	i32 usec;
 	i32 pad;
 };
-
-static int is_timeo(long lev, long opt)
-{
-	return lev == 0xffff && (opt == 4101 || opt == 4102);
-}
+#endif /* __SIZEOF_LONG__ == 8 */
 
 long k_setsockopt(long fd, long lev, long opt, long val, long len)
 {
 	long lopt = opt_lin(lev, opt);
 	if (lopt < 0)
 		return kret(-LNX_ENOPROTOOPT);
+	/* A negative optlen must not wrap past the size check below (both
+	 * widths: a (u32) cast would make it look huge). */
+	if (is_timeo(lev, opt) && len < 0)
+		return kret(-LNX_EINVAL);
+#if __SIZEOF_LONG__ == 8
 	if (is_timeo(lev, opt)) {
 		struct aix_timeval a;
 		i64 ltv[2];
@@ -494,6 +507,7 @@ long k_setsockopt(long fd, long lev, long opt, long val, long len)
 		ltv[1] = a.usec;
 		return kret(lsys5(SYS_setsockopt_, fd, 1, lopt, (long)ltv, (long)sizeof ltv));
 	}
+#endif /* __SIZEOF_LONG__ == 8: 32-bit passes val/len through unchanged */
 	return kret(lsys5(SYS_setsockopt_, fd, so_level(lev), lopt, val, len));
 }
 
@@ -502,6 +516,10 @@ long k_getsockopt(long fd, long lev, long opt, long val, long lenp)
 	long lopt = opt_lin(lev, opt);
 	if (lopt < 0)
 		return kret(-LNX_ENOPROTOOPT);
+	/* As in k_setsockopt: a negative *optlen must not wrap huge. */
+	if (is_timeo(lev, opt) && lenp && *(i32 *)lenp < 0)
+		return kret(-LNX_EINVAL);
+#if __SIZEOF_LONG__ == 8
 	if (is_timeo(lev, opt)) {
 		struct aix_timeval a;
 		i64 ltv[2];
@@ -515,13 +533,16 @@ long k_getsockopt(long fd, long lev, long opt, long val, long lenp)
 		a.usec = (i32)ltv[1];
 		a.pad = 0;
 		/* Like every getsockopt: at most the caller's length is written
-		 * and *optlen reports what was written (16 for a full buffer). */
+		 * and *optlen reports what was written (16 for a full buffer).
+		 * Truncating an under-size buffer instead of Linux's EINVAL is
+		 * *(assumed)* for the AIX side. */
 		u32 cap = *(u32 *)lenp;
 		u32 n = cap < sizeof a ? cap : (u32)sizeof a;
 		memcpy((void *)val, &a, n);
 		*(u32 *)lenp = n;
 		return 0;
 	}
+#endif /* __SIZEOF_LONG__ == 8: 32-bit passes the kernel result through */
 	long r = lsys5(SYS_getsockopt_, fd, so_level(lev), lopt, val, lenp);
 	if (r < 0)
 		return kret(r);

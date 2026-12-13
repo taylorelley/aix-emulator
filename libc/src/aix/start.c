@@ -35,8 +35,22 @@ weak_alias(__errno_location, ___errno_location);
  * (docs/abi/aixemu.md). */
 static char **exec_argv(void)
 {
+#ifdef __64BIT__
 	char *ctx = (char *)&__k_errno - 272;
 	return *(char ***)(ctx + 32);
+#else
+	/* 32-bit: the errno-relative exec context is a 64-bit layout fact
+	 * (errno is 8 bytes at ctx+272 there; 4 bytes here) -- reading
+	 * &errno-240 at 32-bit returns layout-dependent garbage and the
+	 * argv[0] scan crashed (measured, M5 task 3 VM gate). The 32-bit
+	 * argv source is crt0_32's p_xargv common (M5 task 2 measured
+	 * entry contract), but an executable common is not importable from
+	 * a shared module without loader machinery GNU ld cannot express
+	 * (measured: undefined reference at the shr.o link). __progname
+	 * stays "" at 32-bit for now *(assumed)*: no task-3/5 gate reads
+	 * it; a later task can capture argv from __mod_init's registers. */
+	return 0;
+#endif
 }
 
 static int started;
@@ -79,17 +93,54 @@ static void start(void)
 
 /* __mod_init(phase): called by the loader's exec initialisation routine (r19)
  * with phases 4 and 5 before any module initialisers run. */
+#if defined(__64BIT__)
 void __mod_init(int phase)
 {
 	if (!started)
 		start();
 }
+#else
+/* IBM's 32-bit crt0 calls this descriptor with the process arguments in
+ * r3/r4/r5 and reaches main through state left by the call. The C body may
+ * clobber those argument registers; save and restore them around the
+ * implementation. The frame is 48 bytes so the 8-byte LR slot at 40(1)
+ * (words 40..47) is INSIDE it: with a 32-byte frame the LR store landed at
+ * the caller's r1+8, corrupting the caller's stack (a latent ABI violation
+ * the k32stk probe pins). The 64-bit path above is unchanged. */
+void __aix_mod_init_32_impl(int phase);
+
+__attribute__((naked)) void __mod_init(int phase)
+{
+	__asm__ volatile(
+		"mflr 0\n"
+		"stwu 1,-48(1)\n"
+		"stw 0,40(1)\n"
+		"stw 3,16(1)\n"
+		"stw 4,20(1)\n"
+		"stw 5,24(1)\n"
+		"bl .__aix_mod_init_32_impl\n"
+		"lwz 3,16(1)\n"
+		"lwz 4,20(1)\n"
+		"lwz 5,24(1)\n"
+		"lwz 0,40(1)\n"
+		"mtlr 0\n"
+		"addi 1,1,48\n"
+		"blr\n");
+}
+
+void __aix_mod_init_32_impl(int phase)
+{
+	if (!started)
+		start();
+}
+#endif
 
 /* Called from exit(): let the system loader run module terminators
  * (C++ static destructors of loaded modules). The loader's per-process block
  * is at *(&errno + 16); its callback table at +8, terminate at +80. */
 hidden void __aix_term_modules(void)
 {
+#ifdef __64BIT__
 	char *blk = *(char **)((char *)&__k_errno + 16);
 	if (!blk)
 		return;
@@ -98,4 +149,11 @@ hidden void __aix_term_modules(void)
 		return;
 	void (*term)(void *) = *(void (**)(void *))(tab + 80);
 	term(blk);
+#else
+	/* 32-bit: *(&errno + 16) is the same 64-bit loader-layout fact as
+	 * exec_argv's context read -- at 32-bit it returns garbage and
+	 * exit() crashed (measured, M5 task 3 VM gate). Module terminators
+	 * are skipped at 32-bit for now *(assumed)*: C++ static destructors
+	 * at exit are an M5 follow-up; the 32-bit gate programs are C. */
+#endif
 }

@@ -29,3 +29,6 @@ media is used only as private reference material.
 3. The private reference, to check or fill gaps from 1 and 2.
 
 Each fact file in the open repo names which of these it came from.
+
+The review record — per-file source attribution and the review log — lives in
+[`PROVENANCE-REVIEW.md`](PROVENANCE-REVIEW.md).

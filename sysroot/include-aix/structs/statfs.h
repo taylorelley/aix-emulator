@@ -1,0 +1,20 @@
+struct statfs {
+	int f_version;
+	int f_type;
+	unsigned long f_bsize;
+	unsigned long f_blocks;
+	unsigned long f_bfree;
+	unsigned long f_bavail;
+	unsigned long f_files;
+	unsigned long f_ffree;
+	struct fsid64_t f_fsid;
+	int f_vfstype;
+	unsigned long f_fsize;
+	int f_vfsnumber;
+	int f_vfsoff;
+	int f_vfslen;
+	int f_vfsvers;
+	char f_fname[32];
+	char f_fpack[32];
+	int f_name_max;
+};

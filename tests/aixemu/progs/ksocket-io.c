@@ -243,6 +243,123 @@ int main(void)
 		   n, e, mh.msg_flags, ra, rb);
 	}
 
+	/* ---- msghdr kernel-layout checks (fix round 1, 2026-12-09) ----
+	 * The kernel/qemu msghdr (ppc64) is 56 bytes: msg_iovlen 8 bytes at
+	 * +24, msg_controllen 8 bytes at +40, msg_flags (int) at +48. The AIX
+	 * struct is 48 bytes: int msg_iovlen at +24, unsigned msg_controllen
+	 * at +40, int msg_flags at +44. aixemu converts between the two;
+	 * these checks pin the conversion down. A non-zero msg_controllen
+	 * round trip is out of scope (SCM_RIGHTS): with the pre-fix layout
+	 * the kernel reads (controllen<<32)|flags as msg_controllen, and a
+	 * large value would exhaust qemu's stack (alloca) rather than fail
+	 * cleanly, so the flags copy-back below is the behavioural evidence. */
+
+	/* A. msg_flags copy-back: recvmsg overwrites the kernel's msg_flags
+	 * (observed on kernel 6.14: a short UDP read returns the byte count
+	 * and sets 0x20, whatever the input was); the caller's AIX msg_flags
+	 * (+44) must carry the kernel's value, not the 0x5A5A5A5A input
+	 * sentinel. Sentinel-gone is the copy-back evidence. */
+	{
+		int u1 = k_socket(AF_INET, SOCK_DGRAM, 0);
+		int u2 = k_socket(AF_INET, SOCK_DGRAM, 0);
+		struct sockaddr_in ua, uaddr;
+		struct iovec riov[1];
+		struct msghdr mh;
+		char rbuf[4];
+
+		if (u1 < 0 || u2 < 0) {
+			ck(0, "msghdr flags: socket failed");
+		} else {
+			unsigned alen = fill_loopback(&ua, 0);
+			if (k_bind(u1, &ua, alen) != 0) {
+				ck(0, "msghdr flags: bind failed");
+			} else {
+				memset(&uaddr, 0, sizeof uaddr);
+				len = sizeof uaddr;
+				if (k_ngetsockname(u1, &uaddr, &len) != 0) {
+					ck(0, "msghdr flags: ngetsockname failed");
+				} else {
+					riov[0].iov_base = rbuf;
+					riov[0].iov_len = sizeof rbuf;
+					memset(&mh, 0, sizeof mh);
+					mh.msg_iov = riov;
+					mh.msg_iovlen = 1;
+					mh.msg_flags = 0x5A5A5A5A;
+					n = k_esendto(u2, "ABCDEFGH", 8, 0, &uaddr, sizeof uaddr);
+					e = errno;
+					ck(n == 8, "udp sendto setup: r=%ld errno=%d", n, e);
+					memset(rbuf, 0, sizeof rbuf);
+					if (n > 0) {
+						n = k_enrecvmsg(u1, &mh, 0);
+						e = errno;
+						ck(n >= 4 && !memcmp(rbuf, "ABCD", 4)
+						   && mh.msg_flags != 0x5A5A5A5A,
+						   "recvmsg short UDP: r=%ld errno=%d flags=0x%08x (sentinel 0x5a5a5a5a must be gone)",
+						   n, e, mh.msg_flags);
+					}
+				}
+			}
+		}
+	}
+
+	/* B. msg_controllen plumbing: a zero-length control buffer with
+	 * controllen=0 must survive the conversion on sendmsg and recvmsg
+	 * (data exact, caller's msg_controllen still 0 after). */
+	{
+		struct iovec iov[1];
+		struct msghdr mh;
+		char zero[8] = { 0 };
+		char mbuf[8];
+
+		iov[0].iov_base = "msg!";
+		iov[0].iov_len = 4;
+		memset(&mh, 0, sizeof mh);
+		mh.msg_iov = iov;
+		mh.msg_iovlen = 1;
+		mh.msg_control = zero;
+		mh.msg_controllen = 0;
+		n = k_esendmsg(cli, &mh, 0);
+		e = errno;
+		ck(n == 4, "sendmsg controllen=0: r=%ld errno=%d", n, e);
+		if (n <= 0)
+			goto done; /* nothing queued: the receive would block */
+
+		memset(mbuf, 0, sizeof mbuf);
+		iov[0].iov_base = mbuf;
+		iov[0].iov_len = sizeof mbuf;
+		memset(&mh, 0, sizeof mh);
+		mh.msg_iov = iov;
+		mh.msg_iovlen = 1;
+		mh.msg_control = zero;
+		mh.msg_controllen = 0;
+		n = k_enrecvmsg(acc, &mh, 0);
+		e = errno;
+		ck(n == 4 && !memcmp(mbuf, "msg!", 4) && mh.msg_controllen == 0,
+		   "recvmsg controllen=0: r=%ld errno=%d data=%.4s controllen=%u",
+		   n, e, mbuf, mh.msg_controllen);
+	}
+
+	/* C. _enrecvfrom fromlen cap (Finding 2): a fromlen smaller than the
+	 * peer address must not over-report *fromlen. */
+	{
+		char fbuf[8];
+		struct sockaddr_in tiny;
+		unsigned tlen = 4;
+
+		memset(&tiny, 0, sizeof tiny);
+		memset(fbuf, 0, sizeof fbuf);
+		n = k_esend(cli, "cap!", 4, 0);
+		e = errno;
+		if (n <= 0) {
+			ck(0, "_enrecvfrom cap setup: _esend r=%ld errno=%d", n, e);
+			goto done;
+		}
+		n = k_enrecvfrom(acc, fbuf, sizeof fbuf, 0, &tiny, &tlen);
+		e = errno;
+		ck(n == 4 && tlen == 4, "_enrecvfrom cap: r=%ld errno=%d len=%u (want 4)",
+		   n, e, tlen);
+	}
+
 done:
 	(void)cli;
 	(void)acc;

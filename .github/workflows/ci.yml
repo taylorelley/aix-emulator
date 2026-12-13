@@ -32,6 +32,13 @@ jobs:
           if [ ! -x build/toolchain/bin/powerpc-ibm-aix7.2-ld ]; then tools/build-binutils.sh; fi
 
       - name: Build open sysroot and toolchain kit
+        # CI builds no libc and no emulator, so the kit assembled here is
+        # 64-bit-only by design (mkkit warns when build/libc32/libc.a is
+        # absent instead of failing: CI's checks below -- check.sh's ABI/decl
+        # verification plus one 64-bit link smoke -- never touch the 32-bit
+        # member). A dev kit that carries both widths is built by following
+        # the setup order in docs/HANDOFF.md, which builds the 32-bit libc
+        # before mkkit.
         run: |
           tools/mksysroot.sh
           tools/mkkit.sh

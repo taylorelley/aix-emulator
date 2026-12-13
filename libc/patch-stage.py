@@ -82,6 +82,90 @@ const char *__tm_to_tzname('''),
     # The default locale is single-byte C, as on AIX (musl defaults to C.UTF-8).
     ('src/locale/locale_map.c', '(val = "C.UTF-8");', '(val = "C");'),
     ('src/locale/locale_map.c', "if (val[0]=='.' || val[n]) val = \"C.UTF-8\";", "if (val[0]=='.' || val[n]) val = \"C\";"),
+    # AIX struct statfs (sysroot/include-aix/structs/statfs.h): f_fsize is the
+    # fundamental block size (musl's f_frsize), f_name_max the component name
+    # length (musl's f_namelen), and there is no flags field.
+    ('src/stat/statvfs.c', 'out->f_frsize = in->f_frsize ? in->f_frsize : in->f_bsize;',
+     'out->f_frsize = in->f_fsize ? in->f_fsize : in->f_bsize;'),
+    ('src/stat/statvfs.c', 'out->f_flag = in->f_flags;\n\tout->f_namemax = in->f_namelen;',
+     'out->f_flag = 0;\n\tout->f_namemax = in->f_name_max;'),
+    # AIX struct sysinfo has no memory fields and __lsysinfo is stubbed to
+    # -ENOSYS (libc/src/aix/thread.c): the open libc cannot report physical
+    # memory, so _SC_PHYS_PAGES/_SC_AVPHYS_PAGES are unsupported here.
+    ('src/conf/sysconf.c',
+     '\t\tunsigned long long mem;\n\t\tstruct sysinfo si;\n\t\t__lsysinfo(&si);\n'
+     '\t\tif (!si.mem_unit) si.mem_unit = 1;\n\t\tif (name==_SC_PHYS_PAGES) mem = si.totalram;\n'
+     '\t\telse mem = si.freeram + si.bufferram;\n\t\tmem *= si.mem_unit;\n\t\tmem /= PAGE_SIZE;\n'
+     '\t\treturn (mem > LONG_MAX) ? LONG_MAX : mem;',
+     '\t\t/* AIX: struct sysinfo has no memory fields; __lsysinfo is -ENOSYS. */\n'
+     '\t\treturn -1;'),
+    # AIX struct sysinfo has no load fields either: getloadavg is unsupported
+    # here (AIX's own libc provides it); keep musl's n<=0 edge semantics.
+    ('src/legacy/getloadavg.c',
+     '\tstruct sysinfo si;\n\tif (n <= 0) return n ? -1 : 0;\n\tsysinfo(&si);\n'
+     '\tif (n > 3) n = 3;\n\tfor (int i=0; i<n; i++)\n\t\ta[i] = 1.0/(1<<SI_LOAD_SHIFT) * si.loads[i];\n'
+     '\treturn n;',
+     '\tif (n <= 0) return n ? -1 : 0;\n\t(void)a;\n\treturn -1;'),
+    # AIX struct ifreq (sysroot/include-aix/net/if.h) has no interface-index
+    # field: AIX names interfaces (ifr_name), it has no ifr_ifindex/ifru_ivalue.
+    # The Linux-flavored index<->name ioctls (SIOCGIFNAME/SIOCGIFINDEX) are not
+    # expressible through the AIX ifreq, and AIX's own mapping is not
+    # reproducible from the headers, so these are unsupported here (return the
+    # failure value, as the sysconf/getloadavg stubs above). PROPOSAL, not
+    # measured AIX behavior - flagged for review (Task 3, controller-ratified
+    # patch-stage.py extension).
+    ('src/network/if_indextoname.c',
+     '\tstruct ifreq ifr;\n\tint fd, r;\n'
+     '\n'
+     '\tif ((fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0)) < 0) return 0;\n'
+     '\tifr.ifr_ifindex = index;\n'
+     '\tr = ioctl(fd, SIOCGIFNAME, &ifr);\n'
+     '\t__syscall(SYS_close, fd);\n'
+     '\tif (r < 0) {\n'
+     '\t\tif (errno == ENODEV) errno = ENXIO;\n'
+     '\t\treturn 0;\n'
+     '\t}\n'
+     '\treturn strncpy(name, ifr.ifr_name, IF_NAMESIZE);',
+     '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
+     '\t * an index->name lookup is not expressible through ifreq. Unsupported\n'
+     '\t * here: report EOPNOTSUPP so a caller can tell "unsupported" from a\n'
+     '\t * genuine lookup failure, and return the failure value (NULL). */\n'
+     '\t(void)index;\n'
+     '\t(void)name;\n'
+     '\terrno = EOPNOTSUPP;\n'
+     '\treturn 0;'),
+    # if_nametoindex.c (unlike if_indextoname.c) does not include <errno.h>;
+    # add it so the stub below can set errno.
+    ('src/network/if_nametoindex.c',
+     '#include <string.h>\n#include "syscall.h"',
+     '#include <string.h>\n#include <errno.h>\n#include "syscall.h"'),
+    ('src/network/if_nametoindex.c',
+     '\tstruct ifreq ifr;\n\tint fd, r;\n'
+     '\n'
+     '\tif ((fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0)) < 0) return 0;\n'
+     '\tstrncpy(ifr.ifr_name, name, sizeof ifr.ifr_name);\n'
+     '\tr = ioctl(fd, SIOCGIFINDEX, &ifr);\n'
+     '\t__syscall(SYS_close, fd);\n'
+     '\treturn r < 0 ? 0 : ifr.ifr_ifindex;',
+     '\t/* AIX: struct ifreq has no interface-index field (no ifr_ifindex), so\n'
+     '\t * a name->index lookup is not expressible through ifreq. Unsupported\n'
+     '\t * here: report EOPNOTSUPP so a caller can tell "unsupported" from a\n'
+     '\t * genuine lookup failure, and return the failure value (0). */\n'
+     '\t(void)name;\n'
+     '\terrno = EOPNOTSUPP;\n'
+     '\treturn 0;'),
+    # musl's ifaddrs.h (restored inside the libc build; getifaddrs.c is the only
+    # staged source that includes it) does `#define ifa_dstaddr ifa_ifu.ifu_dstaddr`
+    # for struct ifaddrs. That macro renames the `ifa_dstaddr` FIELD when the AIX
+    # net/if.h struct ifaddr is parsed in the same TU. getifaddrs is dead code on
+    # AIX (getifaddrs/freeifaddrs are not AIX exports); including net/if.h before
+    # ifaddrs.h parses struct ifaddr before the macro exists. Mechanical include
+    # reorder, no semantic change (Task 3, controller-approved 3rd consumer).
+    # net/if.h's AIX alias `#define ifa_broadaddr ifa_dstaddr` is dropped
+    # before ifaddrs.h, which defines ifa_broadaddr for struct ifaddrs.
+    ('src/network/getifaddrs.c',
+     '#include <ifaddrs.h>\n#include <syscall.h>\n#include <net/if.h>\n',
+     '#include <net/if.h>\n#undef ifa_broadaddr\n#include <ifaddrs.h>\n#include <syscall.h>\n'),
 ]
 # posix_spawn: AIX field names; AIX's file-actions object is a single pointer.
 import glob

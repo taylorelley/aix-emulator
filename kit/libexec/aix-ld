@@ -25,10 +25,13 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TOOLS = os.path.join(HERE, 'binutils', 'bin')  # libexec/aixkit/binutils/bin
 LD = os.environ.get('AIXKIT_LD') or os.path.join(TOOLS, 'powerpc-ibm-aix7.2-ld')
 NM = os.environ.get('AIXKIT_NM') or os.path.join(TOOLS, 'powerpc-ibm-aix7.2-nm')
+AR = os.environ.get('AIXKIT_AR') or os.path.join(TOOLS, 'powerpc-ibm-aix7.2-ar')
 CLANG = os.environ.get('AIXKIT_CLANG', 'clang')
 SYSROOT = os.environ.get('AIXKIT_SYSROOT') or os.path.normpath(os.path.join(HERE, '..', '..', 'sysroot'))
 VERBOSE = os.environ.get('AIXKIT_VERBOSE') == '1'
 CDTOR_RE = re.compile(r'^(__sinit|__sterm)([0-9a-fA-F]{8})_\S+$')
+XCOFF32_MAGIC = b'\x01\xdf'
+XCOFF64_MAGIC = b'\x01\xf7'
 
 
 def run(cmd):
@@ -96,10 +99,148 @@ def gen_initfini(cdtors, workdir, is64):
     return obj
 
 
+def xcoff_width(path):
+    """XCOFF width (32/64) from a file's magic, or None when not XCOFF."""
+    try:
+        with open(path, 'rb') as f:
+            m = f.read(2)
+    except OSError:
+        return None
+    if m == XCOFF32_MAGIC:
+        return 32
+    if m == XCOFF64_MAGIC:
+        return 64
+    return None
+
+
+def nm_names(path, defined):
+    """Symbol names from `nm` output, leading dots stripped.
+
+    defined=True keeps defined symbols (archive exports); defined=False
+    keeps undefined ones (the output's unresolved set)."""
+    res = subprocess.run([NM, path], capture_output=True, text=True)
+    if res.returncode != 0:
+        return set()
+    names = set()
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if defined:
+            # "0000000010002430 T .printf"
+            if len(parts) >= 3 and parts[1] in 'TDBRWV':
+                names.add(parts[2].lstrip('.'))
+        else:
+            # "                 U .printf"
+            if len(parts) == 2 and parts[0] == 'U':
+                names.add(parts[1].lstrip('.'))
+    return names
+
+
+def archive_widths(arc):
+    """Set of XCOFF widths present among an archive's members."""
+    widths = set()
+    with tempfile.TemporaryDirectory(prefix='aix-ld-ar.') as work:
+        if subprocess.run([AR, 'x', arc], cwd=work, capture_output=True).returncode != 0:
+            return widths
+        for name in os.listdir(work):
+            w = xcoff_width(os.path.join(work, name))
+            if w:
+                widths.add(w)
+    return widths
+
+
+def link_archives(fwd):
+    """Archives the link references: explicit *.a paths plus -l<name>
+    resolved through the -L search directories, in order. Paths are
+    absolute (the width check extracts them from a changed cwd)."""
+    arcs, search, pending = [], [], []
+    i = 0
+    while i < len(fwd):
+        a = fwd[i]
+        if a.startswith('-L'):
+            if len(a) > 2:
+                search.append(a[2:])
+            elif i + 1 < len(fwd):
+                search.append(fwd[i + 1])
+                i += 1
+        elif a.startswith('-l') and len(a) > 2:
+            pending.append(a[2:])
+        elif a == '-l' and i + 1 < len(fwd):
+            pending.append(fwd[i + 1])
+            i += 1
+        elif os.path.isfile(a) and a.endswith('.a'):
+            arcs.append(a)
+        i += 1
+    for name in pending:
+        for d in search:
+            p = os.path.join(d, f'lib{name}.a')
+            if os.path.isfile(p):
+                arcs.append(p)
+                break
+    seen, uniq = set(), []
+    for a in arcs:
+        a = os.path.abspath(a)
+        if a not in seen:
+            seen.add(a)
+            uniq.append(a)
+    return uniq
+
+
+def check_width(fwd, out):
+    """Ruling 7 — post-link width verification (the footgun guard).
+
+    GNU ld exits 0 when it silently skips archive members of the wrong
+    width: the output keeps the symbols unresolved and records no import
+    for them (measured: a 32-bit object linked against a 64-bit-only
+    libc.a yields exit 0 with U .printf). Fire when:
+      1. an input object's width differs from the output's width; or
+      2. the output has an unresolved symbol that a command-line archive
+         exports while having no member at the output's width.
+    Shared-member builds (-shared) legitimately defer symbols to imports,
+    so they are exempt from check 2."""
+    if not os.path.isfile(out):
+        return 0
+    w_out = xcoff_width(out)
+    if w_out is None:
+        return 0  # not XCOFF — nothing to verify
+    errs = []
+    for a in fwd:
+        if a.startswith('-') or a == out or not os.path.isfile(a):
+            continue
+        w = xcoff_width(a)
+        if w is not None and w != w_out:
+            errs.append(f'{a}: {w}-bit input, but {out} is {w_out}-bit')
+    if '-shared' not in fwd:
+        undef = nm_names(out, defined=False)
+        if undef:
+            for arc in link_archives(fwd):
+                hit = sorted(undef & nm_names(arc, defined=True))
+                if not hit:
+                    continue  # archive contributes nothing referenced
+                if w_out in archive_widths(arc):
+                    continue  # archive can contribute at the output width
+                show = ', '.join(hit[:6]) + ('...' if len(hit) > 6 else '')
+                errs.append(f'{arc}: no {w_out}-bit member; GNU ld skipped it,'
+                            f' leaving unresolved: {show}')
+    if errs:
+        print('aix-ld: link WIDTH CHECK FAILED — mixed-width link:', file=sys.stderr)
+        for e in errs:
+            print('  ' + e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def link(fwd, out, extra=()):
+    """Final link: run GNU ld, then verify widths (ruling 7)."""
+    rc = run([LD, *fwd, *extra, '-o', out])
+    if rc != 0:
+        return rc
+    return check_width([*fwd, *extra], out)
+
+
 def main(argv):
     fwd, out, cdtors, is64 = parse(argv)
     if not cdtors:
-        return run([LD, *fwd, '-o', out])
+        return link(fwd, out)
 
     with tempfile.TemporaryDirectory(prefix='aix-ld.') as work:
         probe = os.path.join(work, 'probe')
@@ -109,9 +250,9 @@ def main(argv):
             return rc
         found = find_cdtors(probe, is64)
         if not found:
-            return run([LD, *fwd, '-o', out])
+            return link(fwd, out)
         obj = gen_initfini(found, work, is64)
-        return run([LD, *fwd, obj, '-binitfini:__aixkit_sinit:__aixkit_sterm', '-o', out])
+        return link(fwd, out, [obj, '-binitfini:__aixkit_sinit:__aixkit_sterm'])
 
 
 if __name__ == '__main__':

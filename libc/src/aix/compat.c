@@ -192,7 +192,15 @@ int unatexit(void (*f)(void)) { return -1; }
 
 /* ---- BSD-style signals ---- */
 struct aix_sigvec { void (*sv_handler)(int); int sv_mask; int sv_flags; };
+#ifdef __64BIT__
 _Static_assert(sizeof(struct aix_sigvec) == 16, "struct sigvec");
+#else
+/* 32-bit: measured 12 bytes, sv_mask@4 sv_flags@8 (M5 task 3: abicheck -m32
+ * against the AIX 7.2 reference headers, sys/signal.h). */
+_Static_assert(sizeof(struct aix_sigvec) == 12, "struct sigvec");
+_Static_assert(__builtin_offsetof(struct aix_sigvec, sv_mask) == 4, "sv_mask");
+_Static_assert(__builtin_offsetof(struct aix_sigvec, sv_flags) == 8, "sv_flags");
+#endif
 
 static void mask_to_set(int m, sigset_t *s)
 {
@@ -355,25 +363,9 @@ char *getwd(char *b)
 int semop(int id, struct sembuf *ops, size_t n) { return __k___semop(id, ops, n); }
 long thread_self(void) { return __k__thread_self(); }
 
-/* ---- run-time loading: not yet connected to the system loader ---- */
-static const char *dl_err;
-void *dlopen(const char *path, int mode)
-{
-	dl_err = "dlopen: run-time loading is not supported by aixlibc yet";
-	return 0;
-}
-void *dlsym(void *h, const char *name)
-{
-	dl_err = "dlsym: run-time loading is not supported by aixlibc yet";
-	return 0;
-}
-int dlclose(void *h) { return 0; }
-char *dlerror(void)
-{
-	const char *e = dl_err;
-	dl_err = 0;
-	return (char *)e;
-}
+/* Run-time loading (dlopen/dlsym/dlclose/dlerror, the load family): the
+ * mini-loader implementation is in loader.c (docs/abi/aixlibc.md § Loader
+ * interface). */
 
 int mount(const char *dev, const char *dir, int flags)
 {

@@ -1,3 +1,4 @@
+# Source: AIX 7.2 TL4 SP2 reference (private/sysroot); interface facts (layouts/values), no IBM code. See docs/PROVENANCE.md.
 # pthread_objects.spec measured with clang --target=powerpc64-ibm-aix
 sizeof pthread_mutex_t = 64
 offsetof pthread_mutex_t __mt_word = 0

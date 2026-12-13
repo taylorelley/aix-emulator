@@ -1,0 +1,5 @@
+#! /unix
+_system_configuration
+_system_TB_config
+read_sysconfig syscall3264
+sysconfig syscall3264

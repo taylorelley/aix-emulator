@@ -21,7 +21,7 @@ Last updated: 2026-12-10.
 | Headers (musl 1.2.6 + AIX overlay + facts) | First pass done: 47/47 core, 165/169 types, `struct stat` exact, macros 1814 -> 7 differences |
 | libm, compiler runtime | libm (musl), compiler-rt builtins; verified on AIX |
 | AIX test VM (QEMU pseries) | **Running** (patched QEMU, SSH); `vm/test.sh` runtime suite passes |
-| 32-bit (XCOFF32) | Not started |
+| 32-bit (XCOFF32) | **Shipped (M5, branch `32bit`)**: libc.a(shr.o), -maix32 toolchain, aixemu32 guests; native IBM-tool proof found a libc/ABI fidelity gap (Phase 5 note) |
 
 ## Phases
 
@@ -55,7 +55,7 @@ facts.
   achieved and honestly documented: IBM `echo`/`head` work under `LIBPATH`;
   IBM `cat` produces correct output but exits 132 (a deep 32-bit TP-ABI
   follow-up, ruled do-not-chase). Details: the M5 phase note in
-  `32bit:docs/PLAN.md`.
+  the M5 phase note below.
 - **"Wine for AIX" research: done (M6)** — decision: not feasible as a build
   milestone (no prior art found; every route hard-blocked). The research confirmed
   the `/unix` boundary is largely adequate for a Wine-like layer; the two real
@@ -218,11 +218,30 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
       waitpid, signals (sigaction/sigprocmask/kill/itimer), pipes (socketpair)
 - [x] AIX root overlay (AIXEMU_ROOT): AIX system files such as /usr/ccs/lib/aix.mk
 - [x] IBM ksh93 running pipelines/AIX and Linux commands; IBM make
-- [ ] AIX signal context (ucontext) for handlers that inspect/modify it
+- [x] AIX signal context (ucontext) for handlers that inspect/modify it
+      (M4: real ucontext fill with handler edits copied back, AIX
+      si_code/siginfo, default death by
+      signal, sigaltstack fix, public sigaction, 32 MiB low memory --
+      see the M4 phase note)
 - [ ] load()/dlopen via loader callback 0 (locales, plugins)
-- [ ] _system_configuration contents, read_sysconfig, uname details
+      (M4 partial: cb+0 = the runtime load -- load() works for IBM-libc
+      guests; cb+16 identified as a check whose 0 proceeds. Full dlopen
+      still dies in the unidentified post-load callbacks -- bounded gap,
+      M4 phase note)
+- [x] _system_configuration contents, read_sysconfig, uname details
+      (M4: VM word table, uname policy + AIXEMU_NODENAME, the observed
+      sysconfig/read_sysconfig shapes)
 - [ ] users/groups (getpwnam via AIX methods), sockets
+      (M4 partial: users/groups now a built-in AIX-format database in
+      aixlibc -- no host leakage; initgroups/getgrouplist/getusershell
+      still host-file paths, deferred. Sockets remain open)
 - [ ] threads (libpthreads: thread_create etc.)
+- [x] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
+      (M5: `0x01DF` parse path + qemu-ppc/aixemu32 route; IBM's own 32-bit
+      binaries SIGSEGV under aixemu32 — an emulator/libc-fidelity limit,
+      not an execution gap; docs/abi/aixemu.md § 32-bit)
+- [ ] Static constructors of loaded modules (tests/runtime ctors fails under
+      aixemu with IBM's libc and aixlibc alike)
 - [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
 - [x] Static constructors of the program image: aixemu's exec initialisation
       now runs the `__rtinit` init entry before main and the fini entry at
@@ -265,7 +284,10 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
       note below carries the summary)
 - [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
       IBM ls, ksh93, make work on real AIX 7.2 with it
-- [ ] 32-bit libc (shr.o)
+- [x] 32-bit libc (shr.o) (M5: `libc/build.sh --target=powerpc-ibm-aix`;
+      3394 exports = the VM's 3341-name surface + 45 private + 8 plain
+      strings; native proof found a main-argc fidelity gap — docs/abi/
+      aixlibc.md § Native proof, HANDOFF TODO 6)
 
 ### Phase note: open libpthreads (2026-12-09, branch `libpthreads`)
 
@@ -506,3 +528,137 @@ source); pthread_setspecific/getspecific + TLS (separate milestone);
 32-bit (M5). Quirk flagged for PR-prep: a layout-sensitive BFD assertion
 (xcofflink.c:2973) hit one fresh-worktree build of an intermediate
 commit — no workaround was needed; re-verify builds after the rebase.
+### Phase note: M4 aixemu gaps (2026-12-09, branch `aixemu-gaps`)
+
+Fact-gathering first (probes ksigctx/ksysinfo/kusers/kload0, committed
+in 4da1b43, run UNCHANGED on the AIX 7.2 VM and under aixemu; the VM
+record is the oracle, contracts the VM cannot settle are *(assumed)*),
+then seven tasks. All contracts landed in `docs/abi/aixemu.md` and
+`docs/abi/aixlibc.md`.
+
+What shipped, per area:
+
+- **Signal delivery (Area 1):** faults now carry a real AIX context —
+  guest `ucontext_t` filled from the fault frame (gpr/iar/lr/msr/cr,
+  offsets per sigcontext.facts), AIX si_codes (SEGV 50 / ILL 30 /
+  TRAP 8), the fault address at siginfo+24 with the si_pid/si_uid slots
+  left clean, and the default action is a real death by signal (the
+  aixemu report line is kept, then SIG_DFL + re-raise — ruling 1).
+  `sigaltstack` ENOMEM root-caused and fixed: AIX `stack_t`
+  (ss_sp@0/ss_size@8/ss_flags@16, 40 B) vs Linux ppc64's field order —
+  conversion at the kernel-call boundary. Public `sigaction()` wired
+  (SYS_rt_sigaction case over the `_sigaction` kernel call; musl's
+  32-byte k_sigaction, 8-byte mask crossing, SA_RESTORER stripped).
+  Readable low memory extended to 0x0–0x2000000 (32 MiB — AIX shows
+  ≥ 16 MiB; collision fallback to the old 128 KB window).
+- **System information (Area 2):** the ~25 nonzero `_system_configuration`
+  words from the VM dump as static defaults (clock words stay computed —
+  Xint/Xfrac 1/1 under qemu's ns mftb; ruling 3), `_system_TB_config[1]`
+  nonzero, uname policy (machine `000000000000`; nodename `aixemu` +
+  `AIXEMU_NODENAME` override; no host-name leak — ruling 2), and the
+  observed `sysconfig`/`read_sysconfig` shapes (AIX errnos).
+- **users/groups (Area 3):** built-in minimal AIX-format database in
+  aixlibc (`libc/src/aix/users.c`; root `/`+`/usr/bin/ksh`, gid 0
+  `system`/`!`, negatives NULL + errno 3 — ruling 4), the six musl
+  passwd/group readers dropped from the build, the unexplained
+  `socket(1, 80001, ...)` noise identified as musl's `__nscd_query` and
+  gone (ruling 7 verified). Anti-leak proven with a poisoned
+  `AIXEMU_ROOT`.
+- **Loader block (Area 4, exploratory — ruling 5):** cb+16 identified by
+  iteration as a check/query (return 0 → proceed), cb+0 implemented as
+  the runtime XCOFF load returning the data base — `load()` now works
+  fully for IBM-libc guests (data base, idempotent, ENOENT; klbc probe).
+  **Bounded gap:** full `dlopen` advances past +16/+0 but dies in the
+  post-load callbacks (+72/+104/+24, a loadquery-style doubling loop
+  ending ENOMEM) — unidentified, hypothesis list in the task report.
+
+Gates: `libc/build.sh` clean; `tools/check.sh` rc=0; tests/aixemu 12 PASS
+(the 7 original + the 5 M4 probes wired in assertion form — kload0 stays
+an unwired observation tool); tests/libc 18 PASS.
+
+Deferred (rulings / final-review triage): sysconf processor counts
+(host-derived, ruling 6); block words +0/+32/+56/+64 fidelity (VM-proven
+not to gate dlopen); initgroups/getgrouplist/getusershell host-file
+paths; signal-fidelity minors (cr-half assumption, SIGFPE si_code
+passthrough, ILL/TRAP si_addr meaning, raise()-delivered SIGTRAP/SIGFPE
+keyed as faults); load_module parse() dies on malformed runtime XCOFF;
+dlopen(nonexistent) ENOSYS vs AIX ENOENT.
+### Phase note: 32-bit target (M5, branch `32bit`, 2026-12-10)
+
+What shipped (tasks 0-6; facts in `docs/abi/abi32.md`, `docs/abi/crt0-32.md`,
+`docs/abi/aixemu.md` § 32-bit guests, `docs/abi/aixlibc.md` § 32-bit):
+
+- **Route ruling (1):** a separate binary pair — `qemu-ppc` (the qemu
+  fork's ppc-linux-user) + `aixemu32-loader`, with width dispatch (the 64-bit
+  loader execs aixemu32 for 0x01DF guests and vice versa). The in-process
+  route was an unmeasured experiment and was not bet on.
+- **Codegen baseline ruling (A, after the blocker):** clang's default 32-bit
+  codegen emits isel (ISA 2.06+), which qemu-ppc's 32-bit CPUs (604/740/750,
+  all pre-isel Book-A) cannot execute; `-mcpu=604` (pre-isel Book-A) is
+  applied to the 32-bit libc, the kit's 32-bit crt0 and every guest build
+  (mkkit reads the baseline from the config, so they cannot drift). The ABI
+  (names/classes/3341 surface) is unaffected; the baseline runs on real 604
+  hardware, modern POWER (backward compat) and qemu-ppc. `-cpu e500mc`
+  measured NOT viable (Book-E lacks Book-A instructions).
+- **Measured 32-bit ABI (task 0):** every layout the open headers use,
+  measured on the VM (`sysroot/abi/abi32/*.spec` + `.facts`; locale/sigvec
+  formalized in task 6); the SV3264 kernel-call gate passes at 32-bit;
+  `_system_TB_config` holds 64-bit elements.
+- **Width-conditional sysroot headers (task 1)** + **`aix-cc -maix32` +
+  the 32-bit crt0 + the link-width check (task 2; GNU ld exits 0 silently
+  on mixed widths — the check fires)**.
+- **32-bit libc (task 3 + task 5 pieces 3/4):** `libc.a(shr.o)` — 3394
+  exports = the VM's 3341-name surface + 45 private `__aixlibc_*` + 8 plain
+  string names AIX does not export (clang emits plain calls; at 64-bit the
+  static member `string_64.o` fills the same gap). 1688 ENOSYS + 185 empty
+  stubs, *(assumed)*-marked. The 64-bit rebuild is byte-identical.
+- **aixemu 32-bit (tasks 4/5 + fix round):** the 0x01DF parse path (real
+  shr.o: 3341 exports/713 imports/3433 syms/16439 relocs reproduced), the
+  width-specific facts (sdesc/sinfo host words, sigset/sigaction layouts,
+  the width-specific kernel `sa_mask` offset — +24 at 64-bit, +12 at 32-bit,
+  stat/dirent/pread64 shapes), and the 32-bit startup assembly. The 32-bit
+  execution suite (`tests/aixemu/progs/exec32.sh`, 19 checks) is wired into
+  `tests/aixemu/run.sh` (26 PASS); it SKIPs when the 32-bit stack is not
+  built and is not in the CI build matrix.
+- **VM-native proof (task 6):** our shr.o loads and runs on real AIX under
+  `LIBPATH` — strict discriminator (`k32priv`, imports `__aixlibc_*`
+  private symbols only our shr.o exports): the control run fails to load
+  against IBM's shr.o (0509-136), the LIBPATH run executes (exit 0).
+
+**Limits / findings (honest record):**
+
+- **The milestone goal — IBM's `/usr/bin/{echo,head,cat}` working under
+  `LIBPATH` on the VM — is PARTIALLY achieved (fix round).** The tools RUN
+  natively with our shr.o (no SIGSEGV — task 5's emulator-only SIGSEGV does
+  not reproduce, confirming ruling 1's prediction), and the former
+  `main`-argc fidelity gap is FIXED: the 32-bit `__mod_init` path preserves
+  r3-r5, and the wrapper's 48-byte frame keeps its LR save inside it (a
+  32-byte frame stored the LR at the caller's r1+8 — `k32stk`/`k32mipres`
+  pin the contract, wired into `exec32.sh`; under IBM's crt0 + our shr.o
+  `p_xargc` and `main`'s argc agree). IBM `echo`/`head` produce correct
+  output and exit 0; IBM `cat` produces the CORRECT file bytes but exits
+  132 (SIGILL) after the output — a measured r13 corruption before
+  `exit()` (r13=3 at the 32-bit `a_crash()` in `exit()`), which falsifies
+  the M5-task-3 r13-as-thread-pointer assumption for IBM 32-bit binaries.
+  Two documented follow-ups (HANDOFF TODO 6): a DEEP one — deciding how
+  32-bit libc locates the current thread when r13 is not reserved is a
+  32-bit TP-ABI rework, NOT a bounded change; and a SMALL one —
+  `catopen`/`nl_langinfo(_NL_LOCALE_NAME)` returns "C" (catalog never
+  found; does not block the file output). The 32-bit AIX `__setjmp` stub
+  now has an implementation (`k32sj`/`k32sjrt` cover operations 0/2 +
+  longjmp), and the public 32-bit `fgetwc`/`getwc` wrappers restore WEOF
+  (a known NARROW fix: a valid U+FFFF is indistinguishable from the
+  truncated WEOF in the internal 16-bit result). The 64-bit path is
+  unchanged (`shr_64.o` byte-identical).
+- **Under aixemu32** the same IBM binaries SIGSEGV (libc/ABI fidelity, not
+  codegen) — an emulator-path limit; the kit-built 32-bit echo/head/cat
+  equivalents run to exit 0 there.
+- **Deferred by ruling:** 32-bit clone/threads (tstate layout unmeasured;
+  clean -1 stub), full 32-bit /unix export enumeration (ruling 6), the
+  in-process route (ruling 1), 32-bit C++.
+- **Post-M4-integration follow-up:** guest `sigaction()` is musl's →
+  ENOSYS at 32-bit (M4's sibling-branch syscall.c work + a 32-bit struct
+  sigaction conversion). Pre-existing both widths: AIX real-time signals
+  (SIGRTMIN 50..57) have no `a2l_tab` mapping. `k32cfg`'s
+  `_system_configuration` reads back zeros under the loader's kernel
+  emulation (fidelity, probe exits 0).

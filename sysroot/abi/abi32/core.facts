@@ -1,0 +1,66 @@
+# 32-bit core ABI facts -- M5 task 0 measurement pass.
+# Measured on the AIX 7.2 TL4 SP2 reference headers (private/sysroot, the VM's
+# /usr/include -- diff-verified) with:
+#   python3 tools/abicheck.py sysroot/abi/abi32/core.spec -m32 --sysroot private/sysroot
+# Runtime cross-checks on the VM: tests/aixemu/progs/k32abi.c (see docs/abi/abi32.md).
+sizeof long = 4
+sizeof void * = 4
+sizeof off_t = 4
+sizeof time_t = 4
+sizeof pid_t = 4
+sizeof uid_t = 4
+sizeof mode_t = 4
+sizeof size_t = 4
+sizeof dev_t = 4
+sizeof ino_t = 4
+sizeof nlink_t = 2
+sizeof struct passwd = 28
+offsetof struct passwd pw_name = 0
+offsetof struct passwd pw_passwd = 4
+offsetof struct passwd pw_uid = 8
+offsetof struct passwd pw_gid = 12
+offsetof struct passwd pw_gecos = 16
+offsetof struct passwd pw_dir = 20
+offsetof struct passwd pw_shell = 24
+value sizeof(((struct passwd *)0)->pw_name) = 4
+value sizeof(((struct passwd *)0)->pw_uid) = 4
+sizeof struct group = 16
+offsetof struct group gr_name = 0
+offsetof struct group gr_passwd = 4
+offsetof struct group gr_gid = 8
+offsetof struct group gr_mem = 12
+value sizeof(((struct group *)0)->gr_gid) = 4
+sizeof struct timestruc_t = 8
+offsetof struct timestruc_t tv_sec = 0
+offsetof struct timestruc_t tv_nsec = 4
+value sizeof(((struct timestruc_t *)0)->tv_sec) = 4
+value sizeof(((struct timestruc_t *)0)->tv_nsec) = 4
+sizeof struct timespec = 8
+sizeof struct timeval = 8
+sizeof FILE = 32
+sizeof pthread_t = 4
+sizeof pthread_mutex_t = 52
+sizeof pthread_attr_t = 4
+sizeof sigset_t = 8
+value LONG_MAX = 2147483647
+value EINVAL = 22
+value ENOENT = 2
+value EBADF = 9
+value ENOEXEC = 8
+value ENOSYS = 109
+value O_RDONLY = 0
+value O_WRONLY = 1
+value O_RDWR = 2
+value O_CREAT = 256
+value O_EXCL = 1024
+value O_TRUNC = 512
+value O_APPEND = 8
+value O_NONBLOCK = 4
+value SIGINT = 2
+value SIGKILL = 9
+value SIGSEGV = 11
+value SIGCHLD = 20
+value SIGUSR1 = 30
+value PATH_MAX = 1023
+value BUFSIZ = 4096
+value EOF = -1

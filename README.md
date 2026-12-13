@@ -59,7 +59,8 @@ VM, and zlib, Lua 5.4 (official test suite) and SQLite pass on AIX
 (tests/ports). libm (musl) and the compiler runtime (compiler-rt builtins)
 are built and verified; 32-bit AIX (XCOFF32) is a planned follow-up.
 
-Headers: musl 1.2.6 (`third_party/musl`, MIT, unmodified)
+Headers: musl 1.2.6 (`third_party/musl`, MIT; pristine import, with AIX
+adaptations committed on top — see `tools/import-musl.sh`)
 + AIX overlay (`sysroot/include-aix`) + measured values
 (`sysroot/abi/macros.facts`), assembled by `tools/mkheaders.sh`.
 

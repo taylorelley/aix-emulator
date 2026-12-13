@@ -79,7 +79,8 @@ listing the probes, measure against the reference, and commit the result as a
 #   offsetof struct stat st_size
 #   value EINVAL
 # Measure against the reference (private/sysroot) and write the facts. The
-# tool prints only the measured values, so put the one-line source statement
+# tool prints a `# <spec> measured with clang ...` header plus the measured
+# values, so put the one-line source statement
 # (docs/PROVENANCE.md) back at the top of the file:
 { echo '# Source: AIX 7.2 TL4 SP2 headers (private reference); interface facts (layouts/values), no IBM code. See docs/PROVENANCE.md.'
   python3 -I tools/abicheck.py sysroot/abi/mystuff.spec --sysroot private/sysroot

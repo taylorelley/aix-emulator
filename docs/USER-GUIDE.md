@@ -167,7 +167,7 @@ code), and commit it in machine-checkable form. See
 | `tests/ports/` | real packages ported and tested on the VM (zlib, Lua, SQLite, OpenSSL, GNU hello) |
 | `tools/` | format tools (ISO, installp, BFF, AIX archives, XCOFF loader sections) and build scripts |
 | `vm/` | the AIX test VM scripts (QEMU `pseries`) |
-| `third_party/musl/` | musl 1.2.6 import (MIT), unmodified; the AIX adaptations live in `sysroot/include-aix/` and `libc/` |
+| `third_party/musl/` | musl 1.2.6 import (MIT; pristine import, with AIX adaptations committed on top — see `tools/import-musl.sh`); further AIX adaptations live in `sysroot/include-aix/` and `libc/` |
 | `private/` | **git-ignored** reference extracted from IBM media (`tools/mkref.sh`) |
 | `build/` | git-ignored build output |
 

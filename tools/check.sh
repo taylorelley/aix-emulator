@@ -40,6 +40,15 @@ else
   echo "FAIL decls: $res; declared but not provided by AIX: ${missing:-none}"; fail=1
 fi
 
+# NOTICE's binutils source offer must list exactly the patches the build applies.
+patches=$(cd "$root/tools/patches" && ls binutils-*.patch | LC_ALL=C sort)
+listed=$(sed -n 's/^ *- \(binutils-.*\.patch\)$/\1/p' "$root/NOTICE" | LC_ALL=C sort)
+if [[ $patches == "$listed" ]]; then
+  echo "ok   NOTICE patch list ($(wc -l <<<"$patches") patches)"
+else
+  echo "FAIL NOTICE patch list differs from tools/patches/binutils-*.patch"; fail=1
+fi
+
 if "$root/tests/runtime/build.sh" > /dev/null 2>&1; then
   echo "ok   runtime tests build ($(ls "$root/build/runtime" | wc -l) files)"
 else

@@ -37,8 +37,10 @@ which this notice makes available as required by GPLv3 section 6.
         154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
 
   (b) The aixkit patches, applied on top of the verified 2.47 source with
-      `patch -p0`. They are part of the build and are available from the
-      aixkit source repository:
+      `patch -p0`. They are part of the build. The release tarball bundles
+      them, with the build script, in `source/tools/`; they are also in
+      the aixkit source repository at the commit named under "This build"
+      at the end of the shipped NOTICE:
 
         https://github.com/taylorelley/aix-emulator   (directory tools/patches/)
 
@@ -46,9 +48,12 @@ which this notice makes available as required by GPLv3 section 6.
           - binutils-xcoff-xo-import-csect.patch
           - binutils-xcoff64-pos32-labeldiff.patch
 
+      (tools/mktarball.sh and tools/check.sh refuse a list that differs
+      from tools/patches/binutils-*.patch.)
+
 Extracting (a) and applying (b) reproduces the exact source tree that was
-built. A copy of the aixkit source repository at the matching commit also
-contains `tools/build-binutils.sh`, which performs the same fetch,
+built. `source/tools/build-binutils.sh` in the tarball (the same script as
+`tools/build-binutils.sh` at that commit) performs the fetch,
 checksum-verify, patch and build steps end to end.
 
 
@@ -63,14 +68,26 @@ source identified in section 1(a). The LGPL text is in
 `third-party-licenses/binutils-libiberty-COPYING.LIB`.
 
 
-3. Other third-party components
+3. zlib (bundled with binutils): zlib licence
+--------------------------------------------
+
+The binutils 2.47 source distribution includes zlib (directory `zlib/`),
+which the build links statically into the binutils tools the kit ships.
+zlib is under the zlib licence; its complete source is in the binutils
+2.47 source identified in section 1(a). Text:
+`third-party-licenses/binutils-zlib-LICENSE`.
+
+
+4. Other third-party components
 -------------------------------
 
   - musl 1.2.6 (sysroot headers, `libm.a`): MIT license.
     Text: `third-party-licenses/musl-COPYRIGHT`.
-  - LLVM compiler-rt (`libgcc.a`, `libgcc_s.a`), libc++ (`libc++.a`),
-    libc++abi (`libc++abi.a`, with libunwind merged in): Apache License
-    2.0 with the LLVM exception. Texts:
+  - LLVM compiler-rt (`libgcc.a`, `libgcc_s.a`), libc++ (`libc++.a`,
+    `libc++experimental.a` and the headers in
+    `sysroot/opt/IBM/openxlCSDK/include/c++/v1`), libc++abi
+    (`libc++abi.a`, with libunwind merged in): Apache License 2.0 with
+    the LLVM exception. Texts:
     `third-party-licenses/llvm-compiler-rt-LICENSE.TXT`,
     `third-party-licenses/llvm-libcxx-LICENSE.TXT`,
     `third-party-licenses/llvm-libcxxabi-LICENSE.TXT`,

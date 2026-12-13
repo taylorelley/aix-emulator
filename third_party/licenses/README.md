@@ -9,7 +9,8 @@ tarball can ship them alongside. The project's own code is MIT (see the
 |---|---|---|---|
 | `binutils-COPYING3` | GNU binutils 2.47, AIX target (`libexec/aixkit/binutils`) | GPL-3.0-or-later | `COPYING3` from the binutils-2.47 source tarball |
 | `binutils-libiberty-COPYING.LIB` | libiberty, statically linked into the binutils tools above | LGPL-2.0-or-later (see note) | `libiberty/COPYING.LIB` from the same tarball |
-| `llvm-libcxx-LICENSE.TXT` | libc++ (`usr/lib/libc++.a`) | Apache-2.0 WITH LLVM-exception | `LICENSE.TXT` from the libcxx 18.1.8 component tarball |
+| `binutils-zlib-LICENSE` | zlib, bundled in the binutils source and statically linked into the binutils tools above | Zlib | `zlib/LICENSE` from the same tarball |
+| `llvm-libcxx-LICENSE.TXT` | libc++ (`usr/lib/libc++.a`, `libc++experimental.a`, headers in `opt/IBM/openxlCSDK/include/c++/v1`) | Apache-2.0 WITH LLVM-exception | `LICENSE.TXT` from the libcxx 18.1.8 component tarball |
 | `llvm-libcxxabi-LICENSE.TXT` | libc++abi (`usr/lib/libc++abi.a`) | Apache-2.0 WITH LLVM-exception | `LICENSE.TXT` from the libcxxabi 18.1.8 component tarball |
 | `llvm-libunwind-LICENSE.TXT` | libunwind (merged into `libc++abi.a`) | Apache-2.0 WITH LLVM-exception | `LICENSE.TXT` from the libunwind 18.1.8 component tarball |
 | `llvm-compiler-rt-LICENSE.TXT` | compiler-rt builtins (`usr/lib/libgcc.a`, `libgcc_s.a`) | Apache-2.0 WITH LLVM-exception | `LICENSE.TXT` from the compiler-rt 18.1.8 source tarball |
@@ -33,7 +34,8 @@ Notes:
   it ships; that statement is the `NOTICE` file at the repository root (which
   the tarball bundles). The binutils sources are the unmodified GNU 2.47
   release plus the patches in `tools/patches/binutils-*.patch`; `NOTICE`
-  gives the download URL, the pinned sha256 and the patch list.
+  gives the download URL, the pinned sha256 and the patch list, and
+  `tools/mktarball.sh` bundles the patches and stamps the commit.
 
 All texts are standard public licences, extracted verbatim from the downloaded
 upstream sources — no IBM material is involved (see `docs/PROVENANCE.md`).

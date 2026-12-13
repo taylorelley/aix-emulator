@@ -18,6 +18,7 @@ tarball="$b/src/binutils-$ver.tar.xz"
 [[ -s "$tarball" ]] || { mkdir -p "$b/src"; curl -sSfL -o "$tarball" "https://ftp.gnu.org/gnu/binutils/binutils-$ver.tar.xz"; }
 if ! echo "$sha  $tarball" | sha256sum -c --quiet; then
   rm -f "$tarball"   # so a rerun downloads afresh
+  rm -rf "$b/src/binutils-$ver"   # and does not reuse a stale extraction
   echo "binutils-$ver.tar.xz does not match the pinned sha256; deleted it, rerun to download again" >&2
   exit 1
 fi

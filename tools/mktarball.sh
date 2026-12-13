@@ -10,6 +10,11 @@
 # Requires: build/aixkit (tools/mkkit.sh, then tools/build-libcxx.sh) and a
 # clean git checkout: the shipped NOTICE and README name the commit the kit
 # was built from, so the GPL source offer points at an exact tree.
+# Limitation: the stamp binds HEAD at pack time, not the commit the kit
+# binaries were built at — nothing here proves build/aixkit was built from
+# the stamped tree (the dirty-tree refusal below only checks the working
+# tree at pack time). The kit binaries must have been built from that tree
+# for the stamp to be an exact source offer.
 # AIXKIT_ALLOW_DIRTY=1 packs a dirty tree anyway (for local testing only;
 # the stamp then says the tree had uncommitted changes).
 # AIXKIT_VERSION overrides the version stamped into the archive

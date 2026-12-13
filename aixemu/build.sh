@@ -11,7 +11,7 @@ mkdir -p "$out"
 cflags=(--target=powerpc64-linux-gnu -mabi=elfv1 -mcpu=power8 -O2 -g -ffreestanding -fno-builtin
         -fno-stack-protector -fno-pic -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration)
 objs=()
-for s in start.S rt.c xcoff.c kernel.c fs.c proc.c ext.c main.c; do
+for s in start.S rt.c xcoff.c kernel.c fs.c proc.c ext.c sock.c main.c; do
   o="$out/${s%.*}.o"
   clang "${cflags[@]}" -c "$here/$s" -o "$o"
   objs+=("$o")

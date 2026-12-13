@@ -1,3 +1,4 @@
+# Probe spec; measured against the AIX 7.2 TL4 SP2 reference (private/sysroot). Interface facts only; see docs/PROVENANCE.md.
 # AIX extended signal context (struct __extctx), RTLD_MEMBER.
 include <sys/types.h>
 include <signal.h>

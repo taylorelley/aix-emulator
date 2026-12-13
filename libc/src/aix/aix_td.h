@@ -38,6 +38,7 @@ struct aix_td {
 	volatile int state;     /* 0 running, 1 finished (join waits on it) */
 	int join_state;         /* 0 joinable, 1 joined, 2 detached, 3 reclaimed */
 	int wake_pipe[2];       /* futex wake pipe; -1 = not yet created (Task 3) */
+	volatile int wake_pending; /* futex wakers between unlink and write */
 	char *stack;            /* thread stack base (join frees it) */
 	size_t stacklen;
 	struct aix_ctl ctl;     /* trampoline control block (Task 1) */

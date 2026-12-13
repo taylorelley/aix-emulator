@@ -1,0 +1,16 @@
+# abi32/phase2.facts - 32-bit AIX 7.2 TL4 SP2 sizes of the Phase-2 structs,
+# measured against private/sysroot with clang --target=powerpc-ibm-aix
+# (docs/abi/phase2.md, "32-bit note"). Sizes only; field offsets are to be
+# measured by the M5 32-bit header work.
+sizeof struct acct = 96
+sizeof struct aiocb = 88
+sizeof struct ar_hdr = 90
+sizeof struct ip_timestamp = 12
+sizeof struct __res_state = 840
+sizeof struct seminfo = 28
+sizeof struct statfs = 132
+sizeof struct sysinfo = 172
+sizeof struct ifaddr = 52
+sizeof struct ifreq = 32
+sizeof struct arpreq = 76
+sizeof struct rtentry = 200

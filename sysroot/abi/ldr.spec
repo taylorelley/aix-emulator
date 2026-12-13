@@ -1,3 +1,4 @@
+# Probe spec; measured against the AIX 7.2 TL4 SP2 reference (private/sysroot). Interface facts only; see docs/PROVENANCE.md.
 # AIX loader query (sys/ldr.h): struct ld_info, L_* constants.
 include <sys/types.h>
 include <sys/ldr.h>

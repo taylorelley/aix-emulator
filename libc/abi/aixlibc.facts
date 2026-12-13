@@ -1,3 +1,4 @@
+# Source: AIX 7.2 TL4 SP2 reference (private/sysroot); interface facts (layouts/values), no IBM code. See docs/PROVENANCE.md.
 # aixlibc.spec measured with clang --target=powerpc64-ibm-aix
 offsetof _LC_ctype_t min_wc = 56
 offsetof _LC_ctype_t max_wc = 60

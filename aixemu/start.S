@@ -44,6 +44,34 @@ aixemu_enter:
 	li	0,234
 	sc
 
+/* aixemu_call_desc(desc): call an AIX function descriptor (AIX/ELFv1:
+ * {entry, TOC, env}) with no arguments -- the loader's module init/fini
+ * entries (docs/abi/aixemu.md). The host TOC and LR are saved in the new
+ * frame and restored on return (bctrl overwrites LR; the guest returns the
+ * LR it found, so it must not be the return address); the descriptor's TOC
+ * is loaded for the call, as for any cross-module call. */
+	.globl aixemu_call_desc
+	.section .opd,"aw"
+	.align 3
+aixemu_call_desc:
+	.quad .L.aixemu_call_desc, .TOC.@tocbase, 0
+	.text
+.L.aixemu_call_desc:
+	mr	11,3		/* descriptor */
+	stdu	1,-112(1)		/* frame */
+	mflr	0
+	std	0,88(1)		/* save LR */
+	std	2,80(1)		/* save host TOC */
+	ld	0,0(11)		/* entry */
+	ld	2,8(11)		/* descriptor TOC */
+	mtctr	0
+	bctrl
+	ld	0,88(1)		/* restore LR */
+	mtlr	0
+	ld	2,80(1)		/* restore host TOC */
+	addi	1,1,112
+	blr
+
 /* Kernel-call stub: every /unix function import is bound to a descriptor
  * {aixemu_kstub_code, &stubinfo[i], 0}; the caller loads r2 from it, so on
  * entry r2 -> {index, loader TOC}. The index goes to aixemu_kcall as its

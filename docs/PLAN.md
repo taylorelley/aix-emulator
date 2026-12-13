@@ -5,7 +5,7 @@ programs on Linux, derived clean-room from public documentation, permissively
 licensed open-source projects, and measured interface facts from licensed AIX
 media (see `PROVENANCE.md`).
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-10.
 
 ## Status
 
@@ -40,12 +40,29 @@ packages (e.g. zlib, a small autoconf project, Lua) and run their test suites on
 the VM, and add C++ (libc++/libc++abi).
 
 ### Phase 4: Packaging
-Installable toolchain releases, documentation, CI that runs linktests and ABI
-checks (VM tests optional/manual), licence review of committed facts.
+Installable toolchain releases, documentation, CI that builds the toolchain
+from scratch and runs the ABI checks and a link smoke test (VM tests
+optional/manual; the full linktests need IBM's libraries from `private/`,
+so they run locally or on the VM, not in CI), licence review of committed
+facts.
 
 ### Phase 5 (optional)
 32-bit target; "Wine for AIX" research using the `/unix` import boundary
-(libc imports 692 kernel symbols).
+(libc imports 669 kernel symbols; `libc/unix.imp`). Both items are done:
+
+- **32-bit target: done (M5, branch `32bit`, PR #7)** — built across five
+  layers and running natively on the VM, with the milestone goal PARTIALLY
+  achieved and honestly documented: IBM `echo`/`head` work under `LIBPATH`;
+  IBM `cat` produces correct output but exits 132 (a deep 32-bit TP-ABI
+  follow-up, ruled do-not-chase). Details: the M5 phase note in
+  `32bit:docs/PLAN.md`.
+- **"Wine for AIX" research: done (M6)** — decision: not feasible as a build
+  milestone (no prior art found; every route hard-blocked). The research confirmed
+  the `/unix` boundary is largely adequate for a Wine-like layer; the two real
+  gaps (dlopen, signal context) are addressed by M2 (PR #4) and M4 (PR #6),
+  both pending merge; this tree still has the `dlopen` stub and the zeroed
+  signal context until they land. Routes, blockers and
+  open items: `docs/WINE-FOR-AIX.md`.
 
 ## To-do
 
@@ -72,33 +89,65 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] libm: static `libm.a` from musl `src/math` + `src/complex`, AIX fenv
       (math.h/complex.h/fenv.h fully provided)
 - [x] Compiler runtime: compiler-rt 18.1.8 builtins as `libgcc.a`
-- [ ] Remaining libc static members: `fstab_64`, `itrunc_64`, `longjmp_64`
-      (already covered by setjmp?), `vsaveres_64`; confirm what clang emits
-      calls to (e.g. `_savegpr*` / vector save/restore)
+- [x] Remaining libc static members (`fstab_64`, `itrunc_64`, `longjmp_64`,
+      `vsaveres_64`): corrected record (M7 assessment A1) — these are IBM
+      libc.a *static members* (XL-compiler internals: `itrunc` is an inlined
+      double→int helper, `longjmp` is covered by setjmp, the fstab family is
+      unreachable because we ship no `fstab.h`), **not importable libc
+      exports**. No aixkit-built object references any of IBM's 44 static
+      members, so there is nothing for our libc to provide. Effectively closed.
 - [x] Declared-but-missing functions resolved: llabs as a static member;
       libc dl_64/cthread_64/uchar_64, libiconv.a(shr4_64.o), libbsd.a(shr_64.o)
       stubs added; the 141 functions AIX does not provide are undeclared
       (sysroot/include-aix/UNDECLARE, tools/undeclare.py); check.sh fails on
       any new one
-- [ ] Resolve the 7 remaining macro differences (`RES_*` in resolv.h)
+- [x] Resolve the 7 remaining macro differences (`RES_*` in resolv.h) — done
+      (M7-a Task 0): the measured AIX values are in sysroot/abi/macros.facts
+      (RES_USE_INET6/ROTATE/NOCHECKNAME/KEEPTSIG/BLAST/EDNS0/DNSSEC).
 - [x] musl hook functions mapped to AIX: assert -> __assert_c99, SIGRTMIN/MAX
       constants, FLT_ROUNDS -> fp_read_rnd (only GNU-only stdio_ext/cpuset remain)
-- [ ] Kernel-facing structs left at musl layout (use AIX-internal types):
-      ifaddr, rtentry, arpreq, ifreq
+- [x] Kernel-facing structs left at musl layout (use AIX-internal types):
+      ifaddr, rtentry, arpreq, ifreq — done (M7-a Task 3): all four fixed to
+      the measured AIX layouts; the AIX-internal types are reproduced
+      faithfully (radix_node, rt_metrics_new, pmtu_isr, ...). Gated by
+      sysroot/abi/phase2.spec (381/381 vs the AIX reference).
 - [x] Measure `PTHREAD_*_INITIALIZER` byte patterns and match them in
       `pthread.h` (tools/initcheck.py, 4/4)
 - [x] Struct layout pass (tools/structscan.py, structgen.py, structfacts.py):
       40 named structs differed; 31 now AIX layout (sockaddr family, dirent,
       sigaction, termios, tm, utsname, addrinfo, flock, lconv, sigevent, IPC...)
-- [ ] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
-      __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo
+- [x] Remaining struct differences: acct, aiocb, ar_hdr, ip_timestamp,
+      __res_state, seminfo, sigcontext, statfs (needs fsid64_t), sysinfo —
+      done (M7-a Task 2; sigcontext already matched). All 8 user-facing
+      layouts fixed to the measured AIX values (phase2.spec 381/381).
+- [ ] 32-bit struct layouts for the Phase-2 structs: the fixes above are the
+      64-bit layouts. Several differ at 32-bit -- aiocb (88 vs 128),
+      ip_timestamp (12 vs 16), __res_state (840 vs 880), statfs (132 vs 176),
+      sysinfo (172 vs 344), ifaddr (52 vs 96), rtentry (200 vs 336); the rest
+      (acct, ar_hdr, seminfo, ifreq, arpreq) are identical. Measured in
+      docs/abi/phase2.md (§32-bit note); the M5 `32bit` sibling branch owns the
+      32-bit header work (left out of M7-a to stay independent of that branch).
 - [x] Typedef'd structs and common types (sysroot/abi/typedefs.spec, 52/54):
       siginfo_t (flat AIX fields), stack_t, fd_set, glob_t, regex_t, wordexp_t,
       posix_spawn*_t, sem_t (int), fpos_t (long), msghdr, cmsghdr, rusage
-- [ ] ucontext_t / mcontext_t (AIX embeds struct __jmpbuf; hand work)
+- [x] ucontext_t / mcontext_t — corrected record (M7 assessment A5): the AIX
+      layouts were **already in place** in bits/signal.h (ucontext_t 688 B
+      embedding struct __context64, struct __extctx; regression-checked by
+      sigcontext.spec 21/21 + extctx.spec 10/10). What remained was exposure +
+      the four functions, done in M7-a Task 4: AIX ships `<ucontext.h>` itself
+      as a thin `#include <sys/ucontext.h>` alias (guard `_H_UCONTEXT`), which
+      our `ucontext.h` mirrors; `<sys/ucontext.h>` declares getcontext /
+      setcontext / makecontext / swapcontext, provided as ENOSYS stubs (the
+      save/restore contract is undocumented; *(assumed)*, docs/abi/aixlibc.md).
 - [x] Hide declarations that AIX lacks (undeclare: compile error, as on AIX)
-- [ ] More libraries: export lists and stubs for libcrypt, libdl/`dlopen` (in
-      libc?), librt, libiconv, libodm, libperfstat; extend `mkref.sh` filesets
+- [ ] More libraries: libcrypt **done** (M7-a Task 4 — `libcrypt.a` remainder
+      archive; crypt/crypt_r/salt_len/max_history_size/encrypted_pw_passlen/
+      max_pw_passlen belong to libc.a, as on AIX, so the archive exports only
+      the two libcrypt-only names `_valid_crypted`/`getpass_auto`;
+      docs/abi/aixlibc.md). The open libc.a implements crypt/crypt_r; the four
+      password-policy names are still a parity gap (in build/libc/missing). libdl/`dlopen`: dl* is in libc.a, dlopen is M2.
+      librt: a dangling symlink in the AIX reference (non-item). libiconv:
+      built. Remaining: libodm, libperfstat; extend `mkref.sh` filesets.
 - [x] Complete libc.a from the installed VM (vm/fetch-ref.sh): 8 shared and
       44 static 64-bit members; static members we implement: string, setjmp,
       llabs (others are XL-compiler helpers or duplicate libm)
@@ -134,15 +183,23 @@ checks (VM tests optional/manual), licence review of committed facts.
 - [x] CI (.github/workflows/ci.yml): builds binutils (patched), sysroot,
       kit, libc++ from scratch; tools/check.sh verifies all committed facts,
       header compiles, declarations, runtime test build
-- [ ] Release tarball of `build/aixkit` (binutils + scripts + open sysroot)
-- [ ] Documentation: user guide, how to regenerate facts, how to add a library
-- [ ] Licence/provenance review of every committed facts file
-- [ ] Verify download signatures (binutils, musl) with imported keys
+- [ ] Release tarball of `build/aixkit` — script ready (`tools/mktarball.sh`:
+      kit + `LICENCE` + `third_party/licenses/` + `NOTICE`); the final build
+      and publish are owner-gated (from the merged tree, post-merge)
+- [x] Documentation: user guide (`docs/USER-GUIDE.md`), how to regenerate
+      facts (`docs/REGENERATE-FACTS.md`), how to add a library
+      (`docs/ADD-A-LIBRARY.md`)
+- [x] Licence/provenance review of every committed facts file on this branch
+      (`docs/PROVENANCE-REVIEW.md`); milestone-branch files re-checked on the
+      merged tree
+- [ ] Verify download signatures (binutils, musl) with imported keys (the
+      sha256 checksum pins are in place; GPG signature verification needs an
+      owner key-policy decision)
 
 ### Housekeeping
-- [ ] Disk space: the host disk is about 97% full; clean `build/src` after builds,
-      and consider moving `private/vm` to another disk
-- [ ] Choose a final project name (currently "aixkit")
+- [ ] Disk space: clean `build/src` after builds, and consider moving
+      `private/vm` to another disk (host maintenance)
+- [x] Final project name: **aixkit** (owner decision — kept, no rename)
 
 ## Phase C: run existing AIX binaries on Linux (aixemu)
 
@@ -180,8 +237,11 @@ kernel interface (/unix imports) on Linux. Facts: docs/abi/aixemu.md.
       still host-file paths, deferred. Sockets remain open)
 - [ ] threads (libpthreads: thread_create etc.)
 - [ ] 32-bit XCOFF programs (most of /usr/bin on 7.2): 32-bit loader
-- [ ] Static constructors of loaded modules (tests/runtime ctors fails under
-      aixemu with IBM's libc and aixlibc alike)
+- [x] Static constructors of the program image: aixemu's exec initialisation
+      now runs the `__rtinit` init entry before main and the fini entry at
+      exit (docs/abi/aixemu.md); the ctors test passes under aixemu with both
+      libcs and gates tests/libc/run.sh. Constructors of modules loaded via
+      load()/dlopen remain with those (unimplemented above).
 
 See docs/HANDOFF.md for setup on a new machine and the detailed TODO.
 
@@ -211,8 +271,11 @@ so AIX programs run with no IBM files. Facts: docs/abi/aixlibc.md.
 - [x] Sockets: verify the kernel socket-call contracts on AIX (done
       2026-12-09, probes ksocket-*/krecvfrom/ksockopts; contracts in
       docs/abi/aixlibc.md § Sockets)
-- [ ] Remaining exports by usage (build/libc/missing): __x* locale-object
-      calls, regcmp/regex, utmp, getuinfo, ...
+- [x] Remaining exports by usage (build/libc/missing): done as M3 on
+      branch `missing-exports` (waves 1-4 + stub tasks; the 77
+      binary-imported names — minus M2's load/loadbind and the 8
+      deferred libc128/fragment names — all provided; the M3 phase
+      note below carries the summary)
 - [x] Run aixlibc on the AIX VM itself (LIBPATH): kit-built runtime tests and
       IBM ls, ksh93, make work on real AIX 7.2 with it
 - [ ] 32-bit libc (shr.o)
@@ -233,9 +296,12 @@ mutex, cond, join, detach, TLS errno -- passes and is in
   `errnop_addr`.
 - `SYS_futex` (wait/wake) over per-thread pipes with a waiter table keyed
   by address; real LL/SC libc locks taken from the first thread create
-  (`libc.need_locks`); `__synccall`/`__clone` hooks completed.
+  (`libc.need_locks`); `__clone` hook completed. `__synccall` remains a
+  stub that runs the function on the calling thread only.
 - pthread mutex/once/spinlock/cond/rwlock/barrier directly on the AIX
-  object words: static-initializer flag word 2, live state in the other
+  object words: static-initializer flag word 2 (from the headers; that
+  AIX's own objects behave this way is *(assumed)* beyond the once flag
+  word, see docs/abi/aixlibc.md § Pthread object layouts), live state in the other
   words, 4-byte lock/seq words so the futex end agrees on either
   endianness (big-endian measured).
 - `libpthreads.a(shr_xpg5_64.o)` as a thin re-export module of libc's
@@ -302,6 +368,157 @@ Everything below is observed on AIX 7.2 TL4 SP2 and recorded in
   runtime `net` test (in flight); the RW-vs-UA storage-class question on
   `__n_pthreads` in real libpthreads.
 
+### Phase note: missing exports (M3, 2026-12-09, branch `missing-exports`)
+
+**Goal:** the IBM 64-bit binaries in `private/` at least LOAD and run with
+our libc. The usage analysis (a working report kept outside this repo)
+ranked all 1,683 missing exports: only 167 are imported by
+anything (77 by the 67 binaries); 1,516 (90%) are dead weight. The waves
+were implemented in usage order; each ended with probes + gates + commits
+(the per-wave reports task-0..task-7 are working notes outside this repo;
+the contracts are recorded in `docs/abi/aixlibc.md` § M3 missing-exports). The branch was rebased onto
+`libpthreads` b05eb54 (which carries the binutils BFD patch for the
+xcofflink assertion — a no-op for normal builds, verified byte-identical).
+
+**Waves and missing-count deltas** (`build/libc/missing` lines; each verified
+per wave — the file carries one longstanding `#` artifact line from the
+exports file's comment header):
+
+| wave | names | missing | what |
+|---|---|---|---|
+| baseline (99994ed) | — | 1684 | 1510 exports |
+| 1 (task 0) | 5 | 1679 | rpmatch, sys_errlist family, _B1_load stub |
+| 2a (task 1) | 2 | 1677 | __run_initial_ctors/__run_final_dtors |
+| 2b (task 2) | 32 | 1645 | __x* locale-object sweep |
+| 2c (task 3) | 7 | 1638 | AF* attribute-file API (real) |
+| 3 (task 4) | 11 | 1627 | regcmp/regex (real), aclx*, security stubs, __loadx |
+| 4 (task 5) | 16 | 1611 | nlist64 + ntoa family (real), singleton stubs, quotagroup |
+| stubs (task 6) | 11 | 1600 | utmp/utmpx `_r`, getuinfo*, gettimer |
+
+84 names total; 1,599 names remain missing (1,549 of AIX's 3,148 exports
+provided). All export classes match AIX's list (DS/RW as in
+`sysroot/libs/libc.a/shr_64.o.exports`). A review follow-up added
+`__loc1` (regex's match start), one more provided name not counted above.
+
+**Load-gate evidence** (the plan's bar: the binaries load and run to their
+own failures; "usage error or argument failure is a PASS — it proves the
+imports resolved"):
+
+- JFS2 helpers (task 3): defragfs loads with ZERO unresolved imports;
+  fsck64/logredo64/chfs64 load and run to their own failures — every AF*
+  import resolves (chfs64 went from 8 unresolved in task 3 to 3, the
+  remainder being M2's `load` + the deferred libc128 pair).
+- csum (task 4): regcmp/regex resolve; runs to its own argument failure.
+- crontab (tasks 4/6): ZERO unresolved imports (putpfileattr was the last
+  straggler); runs to its own state.
+- Task 7 suite (tests/m3/run.sh): ps/at/csum/crontab -l all load with zero
+  "not exported" / "cannot find" messages via the import-side stub
+  fixtures, and each reaches its own diagnostic (11 PASS: 7 probes +
+  4 load tests; chained from tests/libc/run.sh — 24 PASS total).
+- Remaining unresolved across every run: `load`/`loadbind` (M2's loader
+  work), the deferred libc128/fragment names, and rs_init/rs_op (wave 5,
+  pulled in only by the real libwlm.a).
+
+**Deferrals (documented, not stubbed):**
+
+- The libc128 128-bit printf/scanf family + fragment internals (8 names:
+  `_doprnt128`, `_doscan128`, `_dowprnt128`, `_dowscan128`, `cur_locale`,
+  `__get_lc_charmap_ptr`, `blocks_per_bucket`, `_create_notification_thread`)
+  — hard, low usage; fragment internals / later milestones (task 5 report).
+- `load`/`loadbind`: M2's loader work provides them (Global Constraints —
+  not re-implemented; they stay missing on this branch until the merge).
+- Wave-5 member-only families — **count reconciliation**: the analysis
+  labelled them "90 names" (§4; = the 167 union minus the 77
+  binary-imported, over its 52-library scope) while its group sums add to
+  97 (37+22+16+7+7+3+5) — the sums over-count because `getclock` is
+  listed in two groups and the group lists are illustrative ("largest
+  groups", with "…"), not an exhaustive partition. The task-7 rescan
+  (same methodology — `tools/xcoffdump.py` loader() + `tools/bigar.py` over
+  every archive member in `private/`; the binary scope reproduces the
+  analysis's 586-name figure exactly) finds **101 member-only names still
+  missing** after the waves — the broader member scope (every `private/`
+  archive, incl. inst_updt/vm-ref) minus the wave provisions from the
+  named groups (getauthdb/setauthdb wave 3, gettimer task 6, AFgetrec/
+  AFrewind wave 2c, sys_nerr/sys_siglist wave 1). Group breakdown of the
+  remainder (named groups): pthread-internal (5 of the named, group ×37),
+  security/user-db (20 of 22), libc128 (9 of 11 named — cur_locale/
+  __get_lc_charmap_ptr are binary-imported, part of the 8 above),
+  sockets/fd (6 of 7), aio/debug (3 of 4), WLM (2 of 4: rs_init/rs_op),
+  misc (3 of 4). Deferred to the IBM-shared-libs milestone (when those
+  libraries run against our libc — the libpthreads/dlopen milestones).
+- The ~1,500 zero-usage names stay unexported by decision (analysis §3.2:
+  "the list measures AIX's export surface, not demand"). Only the
+  HANDOFF-named families (utmp/utmpx `_r`, getuinfo*) got ENOSYS stubs
+  (task 6), so future binaries that import them at least load.
+
+**Suite integration + provisioning (task 7):** tests/m3/run.sh runs the
+seven wave probes (built per the probes' headers against build/libc/libc.a,
+run under AIXEMU_LIB=build/libc) plus the four IBM-binary load tests above;
+bounded, no VM; wired into tests/libc/run.sh. The sysroot/libs stub-archive
+provisioning was NOT done: the mechanism requires export lists extracted
+from the private reference (tools/extract-exports.sh), and libcfg.a/
+libcorcfg.a/libclic.a exist nowhere in `private/` while libmls.a/libaacct.a
+are broken symlinks — there is no clean-room source for those export lists
+(libodm.a is a real archive; it only needs to be on the library path). The
+load tests instead build import-side stub fixtures from committed
+name/class lists measured on the binaries' loader sections
+(tests/m3/stubs/*.exports — clean-room interface facts, clearly labelled
+as fixtures, never committed as archives).
+### Phase note: M2 — the loader API (dlopen/load family, 2026-12-09, branch `dlopen`)
+
+What shipped (branch `dlopen`, 17 commits over `libpthreads`; all gates
+green under aixemu; VM-verified where noted):
+
+- **Mini-loader core** (`libc/src/aix/loader.c` + `loader.h`): aixlibc
+  loads XCOFF modules itself — open file, `<bigaf>` archive-member
+  extraction, mmap, XCOFF64 parse (text/data/bss/loader sections),
+  loader-section relocations (R_POS/R_NEG/R_RL/R_RLA), symbol table,
+  TOC, `__rtinit` init/fini entries. Format model: `aixemu/xcoff.c`
+  (our own code, same format); `__rtinit` layout measured from our
+  toolchain's linker output (docs/abi/aixemu.md § Module init/fini).
+- **Public API** over the core: `dlopen/dlsym/dlclose/dlerror` +
+  `load/loadbind/unload/loadquery` — the kloader-dl 13/13 oracle contract
+  set, reproducing under aixemu AND on the VM with our libs. The compat.c
+  stubs are gone; no aixemu changes were needed (the guest mini-loader
+  binds a loaded module's imports itself via a link-time-generated
+  running-libc self-export table — no second mapping, no duplicated
+  state; /unix imports of loaded modules stay unresolved in v1).
+- **Module identity + refcount** (VM-driven ruling): identity =
+  canonicalized path (realpath) + member; one handle = one reference;
+  the fini entries run when the LAST reference is released (IBM
+  refcount parity — VM verified with the kmodref probe: dtor once,
+  loadquery one record per module, handle reuse after close). A
+  load() reference is held by the module table and never released
+  (unload is a no-op), so after a load() the last dlclose does not run
+  fini. One record per module holds under the single-threaded loader
+  contract; two threads opening the same module for the first time
+  concurrently may still register two.
+- **Rejected routes (evidence-cited):** the system-loader callback
+  entries are NOT black-box callable (kblock-call: 14 entries × 7 shapes,
+  read-only loader region, r2-writing prologues — negative result,
+  VM-verified) and `/unix` kload poisons the process for public loader
+  calls (kload probe). Both recorded in docs/abi/aixlibc.md § Loader
+  interface (Ruling) and docs/abi/aixemu.md § User-space loader block.
+- **VM verification** (2026-12-09 session, m2-vm-results.md): kloader-dl
+  13/13 with our libs under LIBPATH (dlsym = dataorg+8 exact, catalog
+  dlerror verbatim, load idempotence + stale-errno, loadbind/unload/
+  loadquery); shlib `OK shlib (greet_count=2 plug(20)=42)`; threads
+  regression OK; refcount parity 11/11 (kmodref).
+- **Suite**: the shlib runtime test joined `tests/libc/run.sh` (14 PASS).
+- **Facts recorded** (docs/abi): AIX 64-bit function pointers ARE
+  function descriptors (clang's indirect-call sequence loads
+  entry/TOC from the pointer target); `__rtinit` layout; AIX's libc.a
+  does not export plain strcmp; clang drops/constant-folds simple
+  constructors at -O1+ (the "init=42" oracle inference was unsound —
+  real ctor/dtor evidence is the -O0 kmod2/kmod3 modules).
+
+Deferred (explicitly out of M2 scope): block callback 0 wiring in aixemu
+for IBM-libc guests (stretch; M4 candidate); guest fault delivery (M4);
+`/unix` imports of loaded modules (needs a guest-side kernel symbol
+source); pthread_setspecific/getspecific + TLS (separate milestone);
+32-bit (M5). Quirk flagged for PR-prep: a layout-sensitive BFD assertion
+(xcofflink.c:2973) hit one fresh-worktree build of an intermediate
+commit — no workaround was needed; re-verify builds after the rebase.
 ### Phase note: M4 aixemu gaps (2026-12-09, branch `aixemu-gaps`)
 
 Fact-gathering first (probes ksigctx/ksysinfo/kusers/kload0, committed

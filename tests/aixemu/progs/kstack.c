@@ -176,6 +176,7 @@ int main(int argc, char **argv)
 			e = errno;
 			printf("setstacksize(16): r=%d errno=%d (EINVAL=%d)\n", r, e,
 			       EINVAL);
+			ok &= r == EINVAL;
 		}
 		pthread_attr_destroy(&attr);
 	}

@@ -45,6 +45,7 @@ static volatile long handler_tid;   /* _thread_self() inside the handler */
 static volatile int handler_ran;    /* 1 = ran; negative = a setup call failed */
 static volatile int a_blocked;      /* A has the handler installed and SIGUSR1 blocked */
 static volatile long kill_rc;       /* thread_kill's return, from B */
+static volatile int b_sent;         /* B's thread_kill has returned */
 static long a_tid;
 
 static void usr1(int sig, void *info, void *ctx)
@@ -67,9 +68,12 @@ static void worker_a(void)
 	if (_sigaction(SIGUSR1, &act, 0)) { handler_ran = -1; thread_terminate(); }
 	if (sigprocmask(SIG_BLOCK, block, 0)) { handler_ran = -2; thread_terminate(); }
 	a_blocked = 1;
-	/* B kills while we are blocked; unblock and the pending SIGUSR1 runs
-	 * the handler on this thread (sigprocmask delivers pending unblocked
-	 * signals before returning). */
+	/* Stay blocked until B's thread_kill has returned, so the signal is
+	 * really pending on a blocked thread; then unblock and the pending
+	 * SIGUSR1 runs the handler on this thread (sigprocmask delivers
+	 * pending unblocked signals before returning). */
+	for (long i = 0; i < 400000000 && !b_sent; i++)
+		;
 	if (sigprocmask(SIG_SETMASK, empty, 0)) { handler_ran = -3; thread_terminate(); }
 	for (long i = 0; i < 200000000 && !handler_ran; i++)
 		;
@@ -81,6 +85,7 @@ static void worker_b(void)
 	for (long i = 0; i < 200000000 && !a_blocked; i++)
 		;
 	kill_rc = a_blocked ? thread_kill(a_tid, SIGUSR1) : -999;
+	b_sent = 1;
 	thread_terminate();
 }
 
@@ -114,7 +119,7 @@ int main(void)
 		printf("FAIL thread_setstate (a=%ld b=%ld)\n", a_tid, b_tid);
 		return 1;
 	}
-	for (long i = 0; i < 400000000 && !handler_ran; i++)
+	for (long i = 0; i < 800000000 && !handler_ran; i++)
 		;
 	int ok = handler_ran == 1 && handler_tid == a_tid && kill_rc == 0;
 	printf("%s thread_kill(%ld, SIGUSR1): handler_ran=%d on tid %ld (want %ld), kill rc %ld\n",

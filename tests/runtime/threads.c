@@ -67,7 +67,11 @@ static void init_once(void) {
 	for (int j = 0; j < 100000; j++) window = j;
 	once_calls++;
 }
-static void *work(void *arg) { counter += (long)arg; return (void *)(long)arg; }
+/* The four workers run concurrently: the add must be atomic. */
+static void *work(void *arg) {
+	__atomic_fetch_add(&counter, (long)arg, __ATOMIC_SEQ_CST);
+	return (void *)(long)arg;
+}
 static void *lockwork(void *arg) {
 	(void)arg;
 	for (int i = 0; i < 10000; i++) {
@@ -124,7 +128,11 @@ static void *errno_work(void *arg) {
  * SIGILL at pc 0). Churn the race hard: every iteration is one opportunity.
  * ---- */
 static volatile long churn_done;
-static void *churn_work(void *arg) { churn_done++; return arg; }
+static void *churn_work(void *arg) {
+	/* Detached churners overlap: a plain ++ could lose a count. */
+	__atomic_fetch_add(&churn_done, 1, __ATOMIC_SEQ_CST);
+	return arg;
+}
 /* ---- reclaim: see the header comment. 64 threads meet at the barrier;
  * all but the last futex-wait (creating a wake pipe) and are detached, so
  * every exit path must recycle its td and close the pipe. ---- */
@@ -193,8 +201,9 @@ int main(void) {
 		recycle &= pthread_create(&t0, 0, churn_work, 0) == 0;
 		recycle &= pthread_detach(t0) == 0;
 	}
-	for (int i = 0; i < 100000000 && churn_done < 600; i++) window = i;
-	recycle &= (churn_done == 600);
+	for (int i = 0; i < 100000000
+	     && __atomic_load_n(&churn_done, __ATOMIC_SEQ_CST) < 600; i++) window = i;
+	recycle &= (__atomic_load_n(&churn_done, __ATOMIC_SEQ_CST) == 600);
 	ok &= recycle;
 	/* reclaim: with NOFILE lowered to 64, the barrier stress leaks ~30 wake
 	 * pipes when detached reclaim is broken; the fd table then stays

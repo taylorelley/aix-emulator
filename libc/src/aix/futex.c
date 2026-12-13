@@ -75,6 +75,10 @@ long __aix_futex_wait(int *addr, int val, const struct timespec *ts)
 	if (td->wake_pipe[0] == -1) {
 		if (__k_pipe(td->wake_pipe))
 			return -EMFILE;
+		/* Library-internal fds must not leak into an exec'd image.
+		 * AIX F_SETFD 2, FD_CLOEXEC 1 (sysroot/abi/macros.facts). */
+		__k_kfcntl(td->wake_pipe[0], 2, 1);
+		__k_kfcntl(td->wake_pipe[1], 2, 1);
 	}
 
 	__lock(&futex_table_lock);
@@ -99,15 +103,19 @@ long __aix_futex_wait(int *addr, int val, const struct timespec *ts)
 		}
 		for (;;) {
 			clock_gettime(CLOCK_REALTIME, &now);
-			long ms = (deadline.tv_sec - now.tv_sec) * 1000
-				+ (deadline.tv_nsec - now.tv_nsec) / 1000000;
-			if (ms <= 0) {
+			long long ns = (deadline.tv_sec - now.tv_sec) * 1000000000LL
+				+ (deadline.tv_nsec - now.tv_nsec);
+			if (ns <= 0) {
 				futex_unlink(&node);
 				futex_drain(td);
 				return -ETIMEDOUT;
 			}
+			/* Round up: truncating a sub-millisecond remainder to 0
+			 * would time out before the deadline. */
+			long long ms = (ns + 999999) / 1000000;
+			if (ms > 0x7fffffff) ms = 0x7fffffff;
 			struct pollfd pfd = { td->wake_pipe[0], POLLIN, 0 };
-			int r = __k__poll(&pfd, 1, ms);
+			int r = __k__poll(&pfd, 1, (int)ms);
 			if (r > 0 && (pfd.revents & POLLIN)) {
 				if (__k_kread(td->wake_pipe[0], &byte, 1) == 1)
 					break;        /* woken */
@@ -155,6 +163,11 @@ long __aix_futex_wake(int *addr, int n)
 			struct futex_node *nd = *pp;
 			if (nd->addr == addr) {
 				*pp = nd->next;
+				/* Pin the waiter's pipe until our write is done: once
+				 * its node is unlinked the waiter may time out and
+				 * exit, and its td put closes the pipe (pthread.c
+				 * td_put_locked waits for wake_pending to drain). */
+				a_inc(&nd->td->wake_pending);
 				batch[cnt++] = nd->td;
 			} else
 				pp = &nd->next;
@@ -168,6 +181,7 @@ long __aix_futex_wake(int *addr, int n)
 				char byte = 1;
 				__k_kwrite(batch[i]->wake_pipe[1], &byte, 1);
 			}
+			a_dec(&batch[i]->wake_pending);
 		}
 		woken += cnt;
 		if (cnt == 0)

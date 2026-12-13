@@ -1,0 +1,11 @@
+# Import-side stub fixture for the M3 load tests (Task 7) — see
+# libcorcfg.exports for the provenance note. libclic.a exists nowhere
+# in private/. Names imported by csum from libclic.a(shr_64.o)
+# (measured on csum's loader section). The empty stubs "succeed"
+# without hashing — csum's zero hash and its post-run get_meta trap
+# are documented fixture artifacts (Task 4 report); the load test
+# asserts import resolution, not csum's digest behaviour.
+CLiC_context_new DS
+CLiC_digest_new DS
+CLiC_digest_reset DS
+CLiC_digest_update DS

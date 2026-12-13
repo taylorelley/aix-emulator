@@ -69,9 +69,15 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
 - **aixemu:** runs 64-bit XCOFF programs on Linux under qemu-ppc64. It
   supports fork/exec, signals, pipes, the AIX root overlay, and kernel threads
   over Linux clone with per-thread errno. Facts are in `docs/abi/aixemu.md`.
-- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,465 of the
+- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,549 of the
   3,148 exports of IBM's `libc.a(shr_64.o)`, and `build/libc/missing` lists
-  the rest. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
+  the rest (1,599 names; the file's 1,600th line is a `#` artifact of the
+  exports file's comment header). The usage-driven work is complete (M3,
+  branch `missing-exports`): of the 77 missing names the IBM 64-bit
+  binaries actually import, only the 8 deferred libc128/fragment names and
+  M2's `load`/`loadbind` remain; the other ~1,500 zero-usage names stay
+  unexported by decision — the list measures AIX's export surface, not
+  demand. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
 - **Limits:** libc is multi-threaded for the implemented pthread API (TODO
   1 below), but there is no `__thread`/TLS yet -- no
@@ -233,16 +239,49 @@ on TODO 2 (sockets).
       fault); loadquery lists mini-loader modules only (system modules +
       main program not reproducible from guest code — ruled scope).
 
-### 4. Missing exports
+### 4. Missing exports — done (M3, 2026-12-09, branch `missing-exports`)
 
-- [ ] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
-      binaries in `private/` to choose the order. Next up:
-      - the `__x*` locale-object variants;
-      - `regcmp`/`regex`;
-      - utmp/utmpx;
-      - `getuinfo`;
-      - the remaining security/user-database calls (returning ENOSYS or
-        empty results is acceptable where behaviour is undocumented).
+- [x] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
+      binaries in `private/` to choose the order. (Done: a usage
+      analysis, kept outside this repo with the per-wave reports,
+      ranked all 1,683 missing names; only 77 are imported by any
+      binary. Implemented in usage order as waves 1-4 plus the stub
+      tasks; `docs/abi/aixlibc.md` § M3 missing-exports records the
+      contracts and `tests/m3/run.sh` with the `m3*` probes checks them.)
+      - [x] the `__x*` locale-object variants (wave 2b: 32 names —
+            thin adapters over the current locale; the handle-
+            insensitivity divergence from AIX is named in localex.c).
+      - [x] `regcmp`/`regex` (wave 3: the regcmp dialect over musl's
+            POSIX ERE, with `(re)$n` capture outputs and `__loc1`; the
+            mapping is *(assumed)* and probe-pinned).
+      - [x] utmp/utmpx (task 6: the 7 `_r` names ENOSYS-stubbed — zero
+            64-bit usage, 32-bit-relevant only (TODO 6); the non-`_r`
+            variants were already provided).
+      - [x] `getuinfo` (task 6: getuinfo/getuinfo_r/getuinfox ENOSYS-
+            stubbed — zero 64-bit usage; plus gettimer, the controller
+            ruling — kdb_64 + liblvm.a members import it).
+      - [x] the remaining security/user-database calls (waves 3/6:
+            ENOSYS stubs for GetUserAttrsUID/MatchAnyAuthsList/
+            getauthdb/setauthdb/putpfileattr + the cron/wlmd/chfs64
+            singletons, per the ENOSYS-acceptable ruling).
+      - Also landed in the waves: the AF* attribute-file API (wave 2c,
+            real), `__run_initial_ctors`/`__run_final_dtors` (wave 2a),
+            `rpmatch` + the sys_errlist family + `_B1_load` (wave 1),
+            aclx* (wave 3 ENOSYS stubs — no kernel ACL interface on
+            this branch), nlist64 + the ntoa family (wave 4, real).
+- [ ] `load`/`loadbind`: provided by M2's loader work (PR #4) — not
+      re-implemented here (Global Constraints); they stay in
+      `build/libc/missing` on this branch until the merge.
+- Deferred, documented: the libc128 128-bit printf/scanf family +
+      fragment internals (8 names: `_doprnt128`, `_doscan128`,
+      `_dowprnt128`, `_dowscan128`, `cur_locale`,
+      `__get_lc_charmap_ptr`, `blocks_per_bucket`,
+      `_create_notification_thread` — hard, low usage); the wave-5
+      member-only families (101 names remaining after the waves under
+      the task-7 rescan — the analysis's "90" label was its narrower
+      52-library scope; the count reconciliation is in the
+      `docs/PLAN.md` M3 phase note). Deferred to the IBM-shared-libs
+      milestone (when those libraries run against our libc).
 
 ### 5. aixemu gaps
 

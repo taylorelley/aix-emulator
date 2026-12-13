@@ -14,7 +14,7 @@ out="$root/build/aixemu"
 ld="$root/build/toolchain-linux/bin/powerpc64-linux-gnu-ld"
 [[ -x "$ld" ]] || "$root/tools/build-binutils-linux.sh" >/dev/null
 mkdir -p "$out"
-srcs=(start.S rt.c xcoff.c kernel.c fs.c proc.c ext.c main.c)
+srcs=(start.S rt.c xcoff.c kernel.c fs.c proc.c ext.c sock.c main.c)
 warn=(-Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration)
 base=(-O2 -g -ffreestanding -fno-builtin -fno-stack-protector -fno-pic)
 

@@ -1,0 +1,6 @@
+# Import-side stub fixture for the M3 load tests (Task 7) — see
+# libcorcfg.exports for the provenance note. libaacct.a exists only as
+# a broken symlink in private/sysroot/usr/lib (-> ccs/lib/libaacct.a,
+# target absent; a copy sits in ccs/lib/inst_updt/). Names imported by
+# ps from libaacct.a(shr_64.o) (measured on ps's loader section).
+getproj DS

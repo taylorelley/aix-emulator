@@ -49,6 +49,34 @@ aixemu_enter:
 	li	0,234
 	sc
 
+/* aixemu_call_desc(desc): call an AIX function descriptor (AIX/ELFv1:
+ * {entry, TOC, env}) with no arguments -- the loader's module init/fini
+ * entries (docs/abi/aixemu.md). The host TOC and LR are saved in the new
+ * frame and restored on return (bctrl overwrites LR; the guest returns the
+ * LR it found, so it must not be the return address); the descriptor's TOC
+ * is loaded for the call, as for any cross-module call. */
+	.globl aixemu_call_desc
+	.section .opd,"aw"
+	.align 3
+aixemu_call_desc:
+	.quad .L.aixemu_call_desc, .TOC.@tocbase, 0
+	.text
+.L.aixemu_call_desc:
+	mr	11,3		/* descriptor */
+	stdu	1,-112(1)		/* frame */
+	mflr	0
+	std	0,88(1)		/* save LR */
+	std	2,80(1)		/* save host TOC */
+	ld	0,0(11)		/* entry */
+	ld	2,8(11)		/* descriptor TOC */
+	mtctr	0
+	bctrl
+	ld	0,88(1)		/* restore LR */
+	mtlr	0
+	ld	2,80(1)		/* restore host TOC */
+	addi	1,1,112
+	blr
+
 /* Kernel-call stub: every /unix function import is bound to a descriptor
  * {aixemu_kstub_code, &stubinfo[i], 0}; the caller loads r2 from it, so on
  * entry r2 -> {index, loader TOC}. The index goes to aixemu_kcall as its
@@ -169,6 +197,28 @@ aixemu_enter:
 	bctrl			/* call desc->fn with r2 = toc */
 	li	0,234		/* (unreachable: __start calls exit) */
 	sc
+
+/* aixemu_call_desc(desc): call a 32-bit guest function descriptor
+ * {fn, toc, env} with no arguments (the __rtinit init/fini entries,
+ * kernel.c rtinit_run). desc arrives as a u64 in r3:r4; guest addresses
+ * fit in r4. LR and the host TOC are saved across the call, as in the
+ * 64-bit form above. */
+	.globl aixemu_call_desc
+aixemu_call_desc:
+	mr	11,4		/* r4 = low word of desc (guest address) */
+	mflr	0
+	stwu	1,-32(1)
+	stw	0,24(1)		/* save LR */
+	stw	2,28(1)		/* save host TOC */
+	lwz	0,0(11)		/* entry */
+	lwz	2,4(11)		/* descriptor TOC */
+	mtctr	0
+	bctrl
+	lwz	0,24(1)
+	mtlr	0
+	lwz	2,28(1)
+	addi	1,1,32
+	blr
 
 /* Kernel-call stub: every /unix function import is bound to a descriptor
  * {aixemu_kstub_code, &sinfo[i], 0}; the guest's descriptor call sets

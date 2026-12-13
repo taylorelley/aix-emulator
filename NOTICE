@@ -1,0 +1,82 @@
+aixkit — third-party notices and GPL source availability
+========================================================
+
+This notice ships with the aixkit release tarball and the binaries it
+contains. It records the attribution of the third-party components and
+satisfies the source-availability obligation of the GNU General Public
+License version 3 for the GPL-covered component (binutils). It does not
+grant any rights beyond those in the licences named below.
+
+The aixkit project's own code is MIT licensed (see the `LICENCE` file at
+the repository root). The full text of every third-party licence named
+here is bundled in `third-party-licenses/` (from `third_party/licenses/`
+in the source repository).
+
+
+1. GNU binutils 2.47 — GPL-3.0-or-later
+---------------------------------------
+
+The `libexec/aixkit/binutils` tools in the kit (as, ld, nm, objdump, ...)
+are GNU binutils 2.47 built for the `powerpc-ibm-aix7.2` target. binutils
+is licensed under the GNU General Public License, version 3 or any later
+version; the full text is in `third-party-licenses/binutils-COPYING3`.
+
+The complete corresponding source for the shipped binutils binaries is
+the unmodified GNU binutils 2.47 release together with the aixkit patches
+that `tools/build-binutils.sh` applies to it before building. Both are
+available as follows; together they are the complete Corresponding Source,
+which this notice makes available as required by GPLv3 section 6.
+
+  (a) Upstream source (unmodified GNU release):
+
+        https://ftp.gnu.org/gnu/binutils/binutils-2.47.tar.xz
+
+      Verify the download against the SHA-256 checksum that the build
+      pins (tools/build-binutils.sh):
+
+        154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
+
+  (b) The aixkit patches, applied on top of the verified 2.47 source with
+      `patch -p0`. They are part of the build and are available from the
+      aixkit source repository:
+
+        https://github.com/taylorelley/aix-emulator   (directory tools/patches/)
+
+          - binutils-xcoff-tc-entry-reloc.patch
+          - binutils-xcoff-xo-import-csect.patch
+          - binutils-xcoff64-pos32-labeldiff.patch
+
+Extracting (a) and applying (b) reproduces the exact source tree that was
+built. A copy of the aixkit source repository at the matching commit also
+contains `tools/build-binutils.sh`, which performs the same fetch,
+checksum-verify, patch and build steps end to end.
+
+
+2. libiberty — GPL-2.0-or-later / LGPL-2.0-or-later
+---------------------------------------------------
+
+libiberty is part of the binutils source distribution described in
+section 1 and is statically linked into the binutils tools the kit ships.
+Its files are individually licensed as either GPL-2.0-or-later or
+LGPL-2.0-or-later; the complete source is included in the binutils 2.47
+source identified in section 1(a). The LGPL text is in
+`third-party-licenses/binutils-libiberty-COPYING.LIB`.
+
+
+3. Other third-party components
+-------------------------------
+
+  - musl 1.2.6 (sysroot headers, `libm.a`): MIT license.
+    Text: `third-party-licenses/musl-COPYRIGHT`.
+  - LLVM compiler-rt (`libgcc.a`, `libgcc_s.a`), libc++ (`libc++.a`),
+    libc++abi (`libc++abi.a`, with libunwind merged in): Apache License
+    2.0 with the LLVM exception. Texts:
+    `third-party-licenses/llvm-compiler-rt-LICENSE.TXT`,
+    `third-party-licenses/llvm-libcxx-LICENSE.TXT`,
+    `third-party-licenses/llvm-libcxxabi-LICENSE.TXT`,
+    `third-party-licenses/llvm-libunwind-LICENSE.TXT`.
+
+The kit does not bundle clang; `aix-cc` / `aix-c++` drive the host clang
+(18 or later), overridable with `AIXKIT_CLANG`. No IBM code or material is
+redistributed; the AIX reference lives outside the open repository (see
+`docs/PROVENANCE.md`).

@@ -31,7 +31,11 @@ on a real AIX 7.2 system (via `LIBPATH`).
   - `compat.c`: large-file and `*64` names, `stat64x`, AIX user-database and
     security calls, BSD signals, AIX atomics, floating-point control, ...;
   - `start.c`: `__mod_init`, errno, environ, and exit-time module termination.
-- Files under `src/<dir>/` replace musl's file of the same path.
+- Files under `src/<dir>/` replace musl's file of the same path — except
+  `src/aix/users.c`, which replaces SIX musl passwd/group readers by
+  dropping them from the build (`libc/build.sh`'s drop list; the build
+  links all objects directly, so a same-path override would be a
+  duplicate-definition link error, not a replacement).
 
 Facts it relies on are in `docs/abi/aixlibc.md` and `abi/aixlibc.facts`
 (measured with `tools/abicheck.py abi/aixlibc.spec --sysroot private/sysroot`).

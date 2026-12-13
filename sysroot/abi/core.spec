@@ -1,3 +1,4 @@
+# Probe spec; measured against the AIX 7.2 TL4 SP2 reference (private/sysroot). Interface facts only; see docs/PROVENANCE.md.
 # Core C/POSIX ABI facts for 64-bit AIX. Grow this file as headers are written.
 include <sys/types.h>
 include <sys/stat.h>

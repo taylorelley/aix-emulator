@@ -17,8 +17,12 @@ int trace;
 static int strict;
 
 /* ---------------------------------------------------------------- errno */
-static int aix_errno_of(long linux_errno)
+int aix_errno_of(long linux_errno)
 {
+	/* VM observation (2026-12-09, vm-probe-evidence.md corrected entry):
+	 * connect-to-closed-loopback-port returned errno 78 (ETIMEDOUT) twice
+	 * on real AIX, where Linux returns ECONNREFUSED; provenance unresolved.
+	 * The header mapping is kept: Linux ECONNREFUSED 111 -> AIX 79. */
 	static const u8 map[][2] = {
 		{35, 45}, {36, 86}, {37, 49}, {38, 109}, {39, 17}, {40, 85}, {42, 35}, {43, 36},
 		{61, 122}, {62, 119}, {71, 121}, {75, 127}, {84, 116}, {88, 57}, {89, 58}, {90, 59},
@@ -136,6 +140,41 @@ static long k_brk(long addr)
 }
 
 static long usl_term_mods(long block);
+static long usl_cb0(long, long, long, long);
+static long usl_cb16(long, long, long, long);
+
+/* The program's __rtinit table: the AIX loader's module initialisation
+ * data (docs/abi/aixemu.md). -binitfini links record the static
+ * constructors there (aixkit's -bcdtors emulation and AIX ld alike).
+ * Layout, offsets 32-bit: +8 the init entry's offset from the table
+ * (0: none), +0xC the fini entry's, +0x10 the function descriptor size
+ * (16). An entry is {function descriptor address -- relocated at load,
+ * name offset, flags}. */
+static u64 rtinit_table(void)
+{
+	struct module *exe = module_exe();
+	return exe ? module_symbol_addr(exe, "__rtinit") : 0;
+}
+
+/* Run one __rtinit entry through its function descriptor, as the AIX
+ * loader does around main (init) and at exit (fini). off_field: 8 =
+ * init, 0xC = fini. */
+static void rtinit_run(u64 table, u32 off_field)
+{
+	u64 off = *(u32 *)(table + off_field);
+	if (!off)
+		return;
+#if __SIZEOF_LONG__ == 8
+	u64 desc = *(u64 *)(table + off);
+#else
+	u64 desc = *(u32 *)(table + off);	/* 32-bit: descriptor address is one word */
+#endif
+	if (!desc)
+		return;
+	if (trace)
+		eprintf("[init] rtinit %s entry %lx\n", off_field == 8 ? "init" : "fini", desc);
+	aixemu_call_desc(desc);
+}
 
 /* getuidx/getgidx(which): AIX ID_EFFECTIVE 1, ID_REAL 2, ID_SAVED 4, ID_LOGIN 8 */
 static long k_getuidx(long which) { return lsys0(which == 1 ? SYS_geteuid : SYS_getuid); }
@@ -158,6 +197,49 @@ static long k_kioctl(long fd, long cmd, long arg, long ext)
 	}
 }
 
+/* sysconfig / read_sysconfig: black-box shapes observed on the AIX 7.2 VM
+ * (M4 ksysinfo record, Area 2). The VM record is the spec: commands 8, 11
+ * and 14 succeed; the other observed commands fail with the listed AIX
+ * errnos; read_sysconfig answers 22 for the all-null shape and 0 (buffer
+ * untouched) for a buffer shape -- IBM libc's init calls
+ * read_sysconfig(ptr, 14, 24, 0), which the buffer shape covers. Anything
+ * unobserved answers -1/ENOSYS *(assumed)*. */
+static long k_sysconfig(long cmd, long a1, long a2, long a3)
+{
+	(void)a1, (void)a2, (void)a3;
+	static const int errnos[] = { /* VM: cmds 0..15 with null arguments */
+		[0] = 22, [1] = 2,  [2] = 2,  [3] = 14, [4] = 22, [5] = 22,
+		[6] = 19, [7] = 14,                    /* 8, 11, 14 -> 0 */
+		[9] = 22, [10] = 22, [12] = 28, [13] = 14, [15] = 28,
+	};
+	if (cmd == 8 || cmd == 11 || cmd == 14)
+		return 0;
+	if ((u64)cmd < sizeof errnos / sizeof errnos[0] && errnos[cmd]) {
+		set_errno(errnos[cmd]);
+		return -1;
+	}
+	set_errno(109); /* ENOSYS: unobserved command *(assumed)* */
+	return -1;
+}
+
+static long k_read_sysconfig(long buf, long n, long cmd, long arg)
+{
+	(void)n, (void)cmd, (void)arg;
+	if (!buf && !n && !cmd && !arg)
+		return 22; /* VM: (0,0,0,0) -> 22; errno untouched (AIX never
+			    * clears errno on success, and the VM showed 0) */
+	if (buf)
+		return 0; /* VM: (buf,256,0,0) -> 0, buffer untouched; the
+			   * observed buffer shape wrote nothing, so we do too.
+			   * *(assumed)*: this generalizes that ONE observed shape
+			   * to ANY buf != 0 -- deliberately diverging from the
+			   * unobserved->ENOSYS default below, because IBM libc's
+			   * init calls read_sysconfig(ptr, 14, 24, 0) and that
+			   * call must stop being ENOSYS for the load path. */
+	set_errno(109); /* ENOSYS: unobserved shape *(assumed)* */
+	return -1;
+}
+
 struct kimpl {
 	const char *name;
 	void *fn;
@@ -173,6 +255,7 @@ static const struct kimpl kimpls[] = {
 	{"kwrite", k_kwrite}, {"kread", k_kread}, {"_exit", k_exit}, {"getpid", k_getpid},
 	{"_getpid", k_getpid}, {"getppid", k_getppid}, {"_getppid", k_getppid}, {"sbrk", k_sbrk},
 	{"brk", k_brk}, {"__libc_sbrk", k_sbrk}, {"usl_cb+80", usl_term_mods},
+	{"usl_cb+0", usl_cb0}, {"usl_cb+16", usl_cb16},
 	{"getuidx", k_getuidx}, {"getgidx", k_getgidx}, {"kioctl", k_kioctl},
 	{"kopen", k_kopen}, {"kopenx", k_kopenx}, {"kopenxat", k_kopenxat}, {"close", k_close},
 	{"kfcntl", k_kfcntl}, {"statx", k_statx}, {"statxat", k_statxat}, {"fstatx", k_fstatx},
@@ -187,6 +270,7 @@ static const struct kimpl kimpls[] = {
 	{"socketpair", k_socketpair}, {"setuidx", k_setuidx}, {"setgidx", k_setgidx}, {"getgroups", k_getgroups}, {"chmod", k_chmod}, {"fchmod", k_fchmod}, {"chown", k_chown}, {"lchown", k_lchown}, {"fchown", k_fchown}, {"kftruncate", k_kftruncate}, {"ftruncate", k_ftruncate}, {"truncate", k_truncate}, {"fsync", k_fsync}, {"fchdir", k_fchdir}, {"link", k_link}, {"symlink", k_symlink}, {"creat", k_creat},
 	{"shutdown", k_shutdown},
 	{"kwaitpid", k_kwaitpid}, {"kwaitpid64", k_kwaitpid}, {"execve", k_execve},
+	{"sysconfig", k_sysconfig}, {"read_sysconfig", k_read_sysconfig},
 };
 
 /* ---------------------------------------------------------------- stubs */
@@ -238,6 +322,10 @@ static u64 stub_for(const char *name)
 	for (const struct kimpl *k = aixemu_kimpls_ext; !sfn[i] && k->name; k++)
 		if (!strcmp(k->name, name))
 			sfn[i] = k->fn;
+	extern const struct kimpl aixemu_kimpls_sock[];
+	for (const struct kimpl *k = aixemu_kimpls_sock; !sfn[i] && k->name; k++)
+		if (!strcmp(k->name, name))
+			sfn[i] = k->fn;
 	return (u64)sdesc[i];
 }
 
@@ -247,8 +335,7 @@ long aixemu_kcall(long a0, long a1, long a2, long a3, long a4, long a5, long a6,
 	if (!sfn[i]) {
 		/* Informational queries libc tolerates failing are reported only when
 		 * tracing; anything else once per name. */
-		static const char *const quiet[] = {"read_sysconfig", "vmgetinfo", "sys_parm", "sysconfig",
-						    "getdomainname", NULL};
+		static const char *const quiet[] = {"vmgetinfo", "sys_parm", "getdomainname", NULL};
 		int q = 0;
 		for (int k = 0; quiet[k]; k++)
 			q |= !strcmp(snames[i], quiet[k]);
@@ -365,12 +452,34 @@ static void put_jump(u32 *at, void *fn)
 }
 #endif
 
+/* Linux 4.17+: mmap fails with EEXIST instead of clobbering an existing
+ * mapping. (The map flags shared with the rest of the loader live in sys.h;
+ * this one is used only here.) */
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
 static void setup_millicode(void)
 {
-	/* Page 0 is readable (zeros) on AIX; the millicode area holds traps
-	 * except where a routine is provided. */
-	long r = lsys6(SYS_mmap, 0, 0x20000, PROT_READ | PROT_WRITE | PROT_EXEC,
-		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	/* AIX page 0: low memory is readable from 0x0 upward (M4 probe:
+	 * reads at 0x0..0x1000000 succeed, 0xdead0000 faults); the millicode
+	 * area holds traps except where a routine is provided. The window is
+	 * mapped RWX as before. The extended window is tried with
+	 * MAP_FIXED_NOREPLACE so an existing low mapping is never silently
+	 * clobbered; on any failure fall back to the classic 128 KB page-0
+	 * mapping, and die only if that fails too (as before). */
+	static const u64 sizes[] = {0x2000000, 0x20000};
+	long r = -1;
+	for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+		r = lsys6(SYS_mmap, 0, sizes[i], PROT_READ | PROT_WRITE | PROT_EXEC,
+			  MAP_PRIVATE | MAP_ANONYMOUS | (i ? MAP_FIXED : MAP_FIXED_NOREPLACE),
+			  -1, 0);
+		if (r == 0)
+			break;
+		if (i == 0)
+			eprintf("aixemu: low-memory window %lx unreachable (%ld); using 128K page 0\n",
+				sizes[0], r);
+	}
 	if (r != 0)
 		die("cannot map page 0 (run under qemu-ppc64 with -B, see aixemu/aixemu): %ld", r);
 	u8 *low = (u8 *)r;
@@ -441,26 +550,101 @@ static u64 usl_callbacks[32];
 
 static long usl_term_mods(long block)
 {
+	(void)block;
 	if (trace)
 		eprintf("[init] usl: terminate modules\n");
+	u64 t = rtinit_table();
+	if (t)
+		rtinit_run(t, 0x0c); /* fini entry: static destructors */
 	return 0;
 }
+
+/* Loader-block callback +0: the runtime module load. Shape observed under
+ * IBM libc: (path, flags, ptr, block) -- e.g. dlopen("/tmp/.../libplug.a
+ * (shr_64.o)", RTLD_NOW|RTLD_MEMBER) calls it with path=the spec, flags
+ * 0x1010380 (L_LOADMEMBER 0x100 set), ptr=NULL. Contract (M2-observed, our
+ * libc): return the module's data base on success, idempotent, errno
+ * untouched. We map/relocate/bind/init the XCOFF module via the load-time
+ * machinery (xcoff.c load_module) and return its data base. */
+static long usl_cb0(long path, long flags, long ptr, long block)
+{
+	(void)flags, (void)ptr, (void)block;
+	struct module *m = load_module((const char *)path, 0);
+	if (!m) {
+		set_errno(2); /* ENOENT: cannot load */
+		return -1;
+	}
+	if (trace)
+		eprintf("[usl] cb+0 loaded %s: data base %lx\n", (const char *)path,
+			(u64)module_data_base(m));
+	return (long)module_data_base(m);
+}
+
+/* Loader-block callback +16: dlopen's first callback, shape (cmd, buf, n, block).
+ * Observed cmd=2 with a 4096-byte buffer. CONTRACT (identified by iteration):
+ * a check/query -- returning 0 lets dlopen proceed to the load callback (+0).
+ * Filling the buffer with ld_info records makes IBM libc fault (it is not a
+ * loadquery output buffer here -- M2's "not loadquery" ruling holds), so we
+ * leave it untouched and return 0. */
+static long usl_cb16(long cmd, long buf, long n, long block)
+{
+	(void)cmd, (void)buf, (void)n, (void)block;
+	return 0;
+}
+
+/* Loader-block callbacks +24, +72, +104 (and the rest of the 15-entry table)
+ * are NOT implemented: their contracts could not be identified within this
+ * task. Observed under IBM libc (shlib dlopen): after +0 loads, libc calls
+ * +72(data_base, 0x200, ...), re-calls +16, then runs a +104 loop with a
+ * DOUBLING second argument (8000, 16000, ... -> overflow) interleaved with
+ * __libc_sbrk, ending in ENOMEM ("Not enough space") -- the shape of a
+ * loadquery(L_GETINFO) buffer-retry, but the loop is not gated by +104's
+ * return value or buffer contents, so dlopen does not complete. These stay
+ * as unimplemented stubs (ENOSYS); see the task report for the evidence and
+ * the hypothesis list. */
+
+/* _system_configuration: the nonzero words observed on the AIX 7.2 VM (the
+ * M4 ksysinfo record; values verbatim from the VM dump). Static defaults per
+ * the plan ruling: which of these words IBM libc actually reads is not
+ * established, and AIX-shaped values beat zeros. The clock-derived fields
+ * are computed below and override the table. */
+static const struct { int off; u64 val; } syscfg_words[] = {
+	{0, 0x200010000UL}, {8, 0x30800000000040UL}, {16, 0x400000001UL},
+	{24, 0x800000008000UL}, {40, 0x8000000080UL}, {48, 0x8000000080UL},
+	{96, 0x200000000UL}, /* rtc_type@+96 = 2 (high half); same as computed */
+	{104, 0x3UL},
+	{112, 0xa0000007dUL}, /* Xint@+116 in the low half; computed below */
+	{120, 0x4000000017UL}, /* Xfrac@+120 in the high half; computed below */
+	{128, 0x100000000UL}, {136, 0x100000020UL}, {144, 0x400000004UL},
+	{152, 0x100000000UL}, {160, 0x190UL}, {168, 0x190UL},
+	{176, 0xffffffffffffffffUL}, {184, 0x6400000000UL}, {192, 0x300000004UL},
+	{200, 0x100000002UL}, {208, 0x10000000UL}, {216, 0x3000000UL},
+	{224, 0x100000000UL}, {232, 0x4d020000000000UL}, {248, 0x100000000UL},
+};
 
 /* Time: AIX libc reads the clock without a system call, as
  * (mftb + _system_TB_config.offset) * Xint / Xfrac nanoseconds, with
  * _system_configuration.rtc_type (+96) = 2 (time base), Xint at +116 and Xfrac
  * at +120. Under qemu-ppc64, mftb is the host monotonic clock in ns, so
- * Xint = Xfrac = 1 and the offset is realtime - monotonic. */
+ * Xint = Xfrac = 1 and the offset is realtime - monotonic. The rest of
+ * _system_configuration is the VM-observed static table above;
+ * _system_TB_config[1] is nonzero on the VM (0x6b18ff7e) -- what it encodes
+ * was not identified *(assumed)*, so the observed value is copied as a
+ * static nonzero of matching shape. */
 static void setup_clock(void)
 {
 	struct { i64 s, ns; } rt, mono;
 	lsys2(SYS_clock_gettime, 0, &rt);
 	lsys2(SYS_clock_gettime, 1, &mono);
 	u8 *cfg = (u8 *)data_for("_system_configuration");
-	*(i32 *)(cfg + 96) = 2;
-	*(i32 *)(cfg + 116) = 1;
-	*(i32 *)(cfg + 120) = 1;
-	*(i64 *)data_for("_system_TB_config") = (rt.s - mono.s) * 1000000000L + (rt.ns - mono.ns);
+	for (size_t i = 0; i < sizeof syscfg_words / sizeof syscfg_words[0]; i++)
+		*(u64 *)(cfg + syscfg_words[i].off) = syscfg_words[i].val;
+	*(i32 *)(cfg + 96) = 2;  /* rtc_type: time base */
+	*(i32 *)(cfg + 116) = 1; /* Xint: qemu-ppc64 mftb is already ns */
+	*(i32 *)(cfg + 120) = 1; /* Xfrac */
+	u64 *tb = (u64 *)data_for("_system_TB_config");
+	tb[0] = (u64)((rt.s - mono.s) * 1000000000L + (rt.ns - mono.ns));
+	tb[1] = 0x6b18ff7eUL; /* VM-observed nonzero; meaning *(assumed)* */
 }
 
 void kernel_start(long argc, char **argv, char **envp, u64 data_end)
@@ -486,7 +670,8 @@ void kernel_start(long argc, char **argv, char **envp, u64 data_end)
 /* The r19 routine (AIX: usl_exec_init_mods in the user-space loader): crt0
  * calls it with (r18 context, &__n_pthreads, &__mod_init, malloc hook,
  * &crt0_data). On AIX it first calls libc's __mod_init(4) and (5), then runs
- * module initialisation. */
+ * module initialisation: the program's __rtinit init entry (static
+ * constructors, docs/abi/aixemu.md) before main. */
 typedef long fn1(long);
 static long usl_exec_init_mods(long ctx, long n_pthreads, long mod_init, long hook, long crt0_data)
 {
@@ -495,6 +680,9 @@ static long usl_exec_init_mods(long ctx, long n_pthreads, long mod_init, long ho
 		eprintf("[init] __mod_init(4), __mod_init(5)\n");
 	((fn1 *)mod_init)(4);
 	((fn1 *)mod_init)(5);
+	u64 t = rtinit_table();
+	if (t)
+		rtinit_run(t, 0x08);
 	return 0;
 }
 

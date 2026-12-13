@@ -1,0 +1,10 @@
+# Import-side stub fixture for the M3 load tests (Task 7) — NOT a
+# sysroot/libs reference export list: libcorcfg.a has no private
+# reference on this host (the archive exists nowhere in private/), so
+# there is nothing for tools/extract-exports.sh to read. These are the
+# names the load-test binaries import from libcorcfg.a(shr_64.o)
+# (measured on ps's loader section — interface facts, clean-room),
+# enough for the module to resolve under aixemu. Built by
+# tests/m3/run.sh via tools/mkstub.py; never committed as an archive.
+getcorralname DS
+getcorralid DS

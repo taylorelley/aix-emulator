@@ -50,6 +50,7 @@ struct module {
 };
 
 static struct module *modules;
+static struct module *exe; /* the program image (load_module ... is_exe) */
 
 static u16 be16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
 static u32 be32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
@@ -406,8 +407,25 @@ static void relocate(struct module *m)
 	}
 }
 
+/* Set while the executable and its dependency tree load: any missing
+ * module then is fatal, as before runtime load() existed. */
+static int loading_exe;
+
+/* Drop a module whose load failed from the cache, so a later load() can
+ * retry once the missing dependency exists. Its mapping is leaked. */
+static void forget_module(struct module *m)
+{
+	for (struct module **p = &modules; *p; p = &(*p)->next)
+		if (*p == m) {
+			*p = m->next;
+			return;
+		}
+}
+
 struct module *load_module(const char *spec, int is_exe)
 {
+	if (is_exe)
+		loading_exe = 1;
 	for (struct module *m = modules; m; m = m->next)
 		if (!strcmp(m->spec, spec))
 			return m;
@@ -427,12 +445,20 @@ struct module *load_module(const char *spec, int is_exe)
 	char found[1024];
 	u64 size;
 	u8 *img = is_exe ? read_file(spec, &size) : find_file(NULL, base, &size, found, sizeof found);
-	if (!img)
-		die("cannot find %s (searched --lib directories)", is_exe ? spec : base);
+	if (!img) {
+		/* Load-time (exe) failure is fatal; a runtime load of a missing
+		 * module is an error the caller handles (returns -1/ENOENT). */
+		if (loading_exe)
+			die("cannot find %s (searched --lib directories)", is_exe ? spec : base);
+		return NULL;
+	}
 	if (member[0]) {
 		img = archive_member(img, size, member, &size);
-		if (!img)
-			die("%s: no member %s", base, member);
+		if (!img) {
+			if (loading_exe)
+				die("%s: no member %s", base, member);
+			return NULL;
+		}
 	}
 	m->img = img;
 	m->size = size;
@@ -440,6 +466,8 @@ struct module *load_module(const char *spec, int is_exe)
 	map_module(m, is_exe);
 	m->next = modules; /* register before dependencies (cycles) */
 	modules = m;
+	if (is_exe)
+		exe = m;
 
 	for (int i = 1; i < m->nimp; i++) {
 		const char *b = m->imp_base[i];
@@ -451,16 +479,42 @@ struct module *load_module(const char *spec, int is_exe)
 		else
 			snprintf_s(dep, sizeof dep, "%s", b);
 		m->imp_mod[i] = load_module(dep, 0);
+		if (!m->imp_mod[i]) {
+			/* A runtime load fails as a whole when a dependency is
+			 * missing (load() reports it), rather than binding the
+			 * dependency's imports to zero. */
+			forget_module(m);
+			return NULL;
+		}
 	}
 	relocate(m);
 	if (unresolved_count && is_exe)
 		eprintf("aixemu: %d unresolved imports (calls to them will fault)\n", unresolved_count);
+	if (is_exe)
+		loading_exe = 0;
 	return m;
 }
 
 u64 module_entry(struct module *m)
 {
 	return m->entry_desc + m->ddelta;
+}
+
+/* The program image (the module loaded with is_exe): kernel.c's exec
+ * initialisation reads the __rtinit table from it (docs/abi/aixemu.md). */
+struct module *module_exe(void)
+{
+	return exe;
+}
+
+/* Runtime address of a data symbol the module defines, or 0 when it does
+ * not. Imports (L_IMPORT) are not returned: callers want definitions. */
+u64 module_symbol_addr(struct module *m, const char *name)
+{
+	for (int i = 0; i < m->nsyms; i++)
+		if (!(m->syms[i].type & L_IMPORT) && !strcmp(m->syms[i].name, name))
+			return m->syms[i].value + sdelta(m, m->syms[i].scnum);
+	return 0;
 }
 
 void module_where(u64 a, char *buf, size_t n)
@@ -482,4 +536,12 @@ void module_where(u64 a, char *buf, size_t n)
 u64 module_data_end(struct module *m)
 {
 	return m->bss_end + m->ddelta;
+}
+
+/* The module's data base: the relocated start of its data section. This is
+ * what the loader-block load callback (+0) returns to the caller (the M2-
+ * observed load contract: the data base, idempotent, errno untouched). */
+u64 module_data_base(struct module *m)
+{
+	return m->data_vaddr + m->ddelta;
 }

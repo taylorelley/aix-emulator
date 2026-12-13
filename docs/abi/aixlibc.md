@@ -32,6 +32,139 @@ on the AIX VM. No IBM code is reproduced. Measured layouts are in
 | `__lc_ctype`, `__lc_ctype_ptr` | `isalpha` etc. macros: `obj->mask[c]`, `obj->upper[c]`, `obj->lower[c]` for 0 ≤ c ≤ 256; `iswalpha` macros use `max_wc`, `qmask`, `qidx` | handle 24 bytes, `obj` at 0; `_LC_ctype_t` 144 bytes |
 | `__lc_charmap`, `__lc_charmap_ptr` | `MB_CUR_MAX` = `obj->cm_mb_cur_max` | `_LC_charmap_t` 160 bytes, `cm_mb_cur_max` at 104 |
 | `__setjmp` | IBM's static setjmp/longjmp stubs (below) | array of code addresses |
+| `sys_errlist`, `sys_nerr` | `sys_errlist[err]` / `err <= sys_nerr` idiom | `char *` table, 128 slots (errno 0..127); `sys_nerr` = 127, the highest valid index *(assumed)* |
+| `sys_siglist` | `sys_siglist[sig]` | `char *` table, 65 slots (signal 0..64, `_NSIG`) *(assumed)* |
+
+## Wave 1 exports (missing-exports plan, Task 0)
+
+`libc/src/aix/wave1.c` provides the three quick-win families that unblock
+15 IBM 64-bit programs (missing-exports usage analysis, wave 1): `rpmatch`,
+`sys_errlist`/`sys_nerr`/`sys_siglist` and the `_B1_load` stub. Facts:
+
+- Export classes match AIX's list (`sysroot/libs/libc.a/shr_64.o.exports`):
+  the three table symbols are `RW` data, `rpmatch` and `_B1_load` are `DS`
+  functions (verified on the built `shr_64.o`).
+- `sys_errlist`/`sys_nerr`: indexed by the AIX errno value
+  (`sysroot/abi/macros.facts`: EPERM 1 ... EOVERFLOW 127); `sys_nerr` is
+  the highest valid index, so `err <= sys_nerr` never reads past the
+  table. The strings are the public AIX/BSD ones *(assumed)* — not yet
+  recorded as measured facts; a VM probe can tighten them (the probe
+  `tests/aixemu/progs/m3wave1.c` checks EPERM/ENOENT/EINVAL/ECONNREFUSED/
+  ENOSYS). Undefined errno slots and slot 0 carry fallback strings, never
+  NULL.
+- `sys_siglist`: indexed by the AIX signal number (macros.facts: SIGHUP 1
+  ... SIGVTALRM 34), sized to the headers' `_NSIG` (65); standard BSD-style
+  strings *(assumed)*, fallback strings for undefined slots.
+- `rpmatch`: de-facto (glibc/AIX) first-character semantics *(assumed)* —
+  "y"/"Y" → 1, "n"/"N" → 0, anything else (including NULL and "") → -1.
+- `_B1_load`: undocumented internal (the batch/cron job loader imported by
+  at/atq/atrm/cronadm/crontab/ipcs/ps/cron; no header declares it). TODO #4
+  allows ENOSYS stubs: it returns -1 and sets `ENOSYS` *(assumed)*.
+
+## M3 missing-exports waves 2-4 + stubs (missing-exports plan, Tasks 1-6)
+
+The branch `missing-exports` (14 commits) provided the 77 binary-imported
+names in usage order, minus the M2 loader pair and the deferred libc128
+family. The facts below are the contracts each family settled on. The
+per-wave working reports were kept outside this repository (they cite
+the IBM binaries in `private/`); the durable, checkable record is this
+section plus the probes `tests/aixemu/progs/m3*.c` and the suite
+`tests/m3/run.sh`. Export classes match AIX's list throughout (verified on
+the built `shr_64.o`).
+
+- **C++ hooks (wave 2a):** `__run_initial_ctors`/`__run_final_dtors` run
+  the exec-loaded program's static ctor/dtor tables by scanning the data
+  segment for the `__rtinit` signature (no loader on this branch; the
+  scan contract is *(assumed)*, measured against the aixkit/binutils
+  `__rtinit` layout: reserved and pad words 0, init at 0x18, fini at
+  0x38, zero flags, a printable NUL-terminated name from 0x58, and a
+  descriptor whose code word lies below the data base; anything else is
+  skipped, so a false match never calls through a zero descriptor). Usage-analysis correction: IBM's `libc++.a` does
+  NOT import the hooks — the real importers are fsck64/logredo64 (their
+  loader sections), and neither binary carries an `__rtinit` table (the
+  hooks are startup-template members there).
+- **`__x*` locale-object sweep (wave 2b):** the 32 names are thin
+  adapters over the current global locale (musl's locale/ctype model);
+  `__xopen_locale` returns the C handle for "C"/"POSIX"/NULL and NULL
+  otherwise (no locale archive on this target). Documented divergence
+  from AIX: a process opening two locales gets handle-insensitive
+  results — the current locale governs every handle (localex.c header).
+  `mbstate_t` is AIX's `char *` while musl keeps the state behind the
+  pointer — same exposure as the public mbrtowc/wcrtomb.
+- **AF\* attribute files (wave 2c):** the record-file API per IN/AFdefs.h
+  (hand-declared; the open headers do not carry it). The record format
+  is *(assumed)*: line-based records, `*` comments, whitespace-separated
+  `name=value` tokens with C escapes, NULL-name-terminated attribute
+  arrays; `_AF_rmutex` is *(assumed)* a 64-byte AIX-model pthread mutex
+  (word[1]=2 static-initialiser flag) so helper code locking it through
+  this libc's pthreads operates on a valid object.
+- **regcmp/regex (wave 3):** the SVR4/AIX regcmp dialect behind musl's
+  POSIX ERE engine (the AIX-layout `regex_t` this libc stages). The
+  mapping is *(assumed)* and probe-pinned (m3wave3): regcmp compiles the
+  concatenation of its `(char *)0`-terminated arguments; `* . [..] ^ $ +
+  {m,n}` and `( )` are operators; `(re)$n` copies the group's match to
+  regex's (n+1)th argument after the subject (output arguments are read
+  only up to the highest `$n` the pattern names, so callers that request
+  no capture may pass anything there); `?` and `|` are literals; `\c` is
+  the literal c; `]` is literal first in a class, also after `[^`. regex
+  returns a pointer just past the match and sets `__loc1` (exported data)
+  to its start, NULL for no match. The token is one malloc'd block (ERE
+  text plus the `$n` map), so `free(token)` releases it completely;
+  regex recompiles per call.
+- **aclx\* (wave 3):** ENOSYS stubs — the kernel ACL syscalls
+  (`__statxacl`/`__chxacl`/`__aclxcntl`) are imported and re-exported
+  (unix.imp) but libc has no internal declaration for them, aixemu does
+  not implement them, and the kernel ABI is undocumented here (TODO #4).
+- **Security/user-db + singletons (waves 3/4, task 6):** ENOSYS stubs
+  (-1/ENOSYS; NULL for the pointer-returning getvfs\* pair) for
+  GetUserAttrsUID, MatchAnyAuthsList, getauthdb, setauthdb, putpfileattr,
+  kleenup, clrlock, ttylock, ttylocked, naccept, setpri, getvfsbyname,
+  getvfsbytype, fshlpr_perror, invalid_reference, getuinfo, getuinfo_r,
+  getuinfox, gettimer, the 7 utmp/utmpx `_r` names, and `__loadx`
+  (M2 merge note: load/loadbind are M2's loader work). The utmp/utmpx
+  `_r` + getuinfo names have zero 64-bit usage (analysis §5.2;
+  32-bit-relevant only). `quotagroup` is NOT a stub: measured in IBM's
+  libc as a `char*` data export pointing at "system" (the default quota
+  group; qfname points at "quota").
+- **nlist64 (wave 4):** the XCOFF symbol-table reader per `<nlist.h>`
+  (private reference — the open sysroot carries no nlist.h): `struct
+  nlist64 {union{char *_n_name}, long long n_value, short n_scnum,
+  union{unsigned short _n_type}, char n_sclass, char n_numaux}` and
+  `int nlist64(const char *file, struct nlist64 *nl)` — the BSD reader:
+  the caller's array is terminated by a NULL OR empty n_name (the BSD
+  convention; both stop the walk), each named entry is looked up in the
+  file's XCOFF symbol table (32- or 64-bit), not-found entries are
+  zeroed *(assumed)*. XCOFF layout facts measured on an aixkit-built
+  object and cross-checked against aix-nm, matching binutils' open
+  format headers: XCOFF64 filehdr 24B (f_symptr u64@+8, f_nsyms u32@+20,
+  nsyms counts primary AND aux entries); XCOFF32 filehdr 20B (f_symptr
+  u32@+8, f_nsyms u32@+12); syments 18B both formats (XCOFF64: value
+  u64@+0, string-table offset u32@+8; XCOFF32: 8-byte name union@+0 —
+  inline when the first word is nonzero, else the u32 string offset at
+  +4 — value u32@+8, scnum i16@+12, type u16@+14, sclass@+16,
+  numaux@+17); the string table follows the symtab (u32 size incl.
+  itself, offsets relative to the size field); aux entries (numaux ×
+  18B) are skipped while walking. Names compare in full (a string-table
+  name must be NUL-terminated inside the table). A file that ends right
+  after its symbol table has no string table, which the format allows
+  when every name is inline; a symbol naming a string-table offset then
+  makes it a truncated file (-1, EIO) *(assumed)*.
+- **ntoa family (wave 4):** `inet_ntop6_zone`'s mapping measured from
+  IBM's implementation: `inet_ntop(AF_INET6=24)` on the sockaddr_in6
+  address at +8, plus `"%" + the decimal sin6_scope_id (u32 at +24)`
+  when nonzero. `link_ntoa`/`iso_ntoa` formats are *(assumed)* (IBM's
+  formatters are table-driven, not reconstructable): colon-separated
+  lowercase hex of the link address (after the interface name), and
+  contiguous lowercase hex of the ISO address bytes; both return static
+  buffers (the classic non-reentrant ntoa convention).
+- **Private-reference assertions (flagged — not repo-verifiable):** the
+  `sys/timers.h` mapping `#define gettimer(a,b) (getinterval(a,b))`
+  (private reference; the open sysroot carries no sys/timers.h) and
+  `<usersec.h>`'s unprototyped K&R form of putpfileattr
+  (`extern int putpfileattr();` under _NO_PROTO; the !_NO_PROTO section
+  suggests `(char *, char *, void *, int)` — unverified, so the stub
+  uses a guess-free void form). Both are interface facts read from the
+  private reference headers, recorded here per the clean-room rules.
 
 ## getc/putc macros
 
@@ -183,6 +316,91 @@ As AIX's libc: `CLOCK_REALTIME` nanoseconds = (time base +
 +120); `CLOCK_MONOTONIC` the same without the offset. `_system_TB_config`
 holds 64-bit elements, big-endian in memory (measured on the VM, M5 task 0:
 `docs/abi/abi32.md`).
+
+## Public sigaction() wiring (M4)
+
+`sigaction()` (the public API) is served through the `_sigaction` kernel
+call — the same one the probes import directly:
+
+- `libc/src/aix/syscall.c` carries a `SYS_rt_sigaction` case converting
+  musl's `__libc_sigaction` request into the AIX call, and the kernel's
+  oldact readback back into musl's buffer. Before it, the public API was
+  ENOSYS under aixlibc (probe ksigpub: -1/109 on every phase).
+- musl's `struct k_sigaction` (with `SA_RESTORER` defined on this
+  target) is **32 bytes**: `{handler @0, flags @8, restorer @16,
+  mask[2] @24}`; musl copies only the **8 mask bytes** (`_NSIG/8`), and
+  musl's `sigaddset` produces exactly the kernel's AIX bit layout (word
+  s/64, bit (sig−1)%64), so the mask crosses as 8 raw bytes with no bit
+  reordering.
+- Conversion: handler and AIX flag bits pass through; **`SA_RESTORER`
+  (0x04000000) is stripped** — the only Linux-ism musl adds (the AIX
+  kernel call has no restorer slot; the delivery trampoline handles
+  return). Signal numbers are AIX values end to end (staged headers);
+  the kernel validates 1..64 with its a2l mapping.
+- musl keeps **no userland handler table for dispatch** — dispatch is
+  fully kernel-side (its `handler_set` bitmap is posix_spawn bookkeeping
+  only).
+
+## users/groups: built-in AIX-format database (M4)
+
+Under aixemu the open libc must never resolve users/groups from the
+**host's** `/etc/passwd`/`/etc/group` (an AIX guest seeing root's home
+`/root`, shell `/bin/bash`, gid 0 named "root" is looking at Linux
+data). AIX's `getpwnam`/`getpwuid`/`getgrgid` are libc-internal (no
+kernel call — nothing in `libc/unix.imp`), so this is a libc-side
+contract, implemented as a **built-in minimal table** in
+`libc/src/aix/users.c` (no host-file reads, no methods emulation):
+
+- Values (AIX 7.2 VM record): `getpwnam("root")`/`getpwuid(0)` → name
+  `root`, passwd `""` (empty, not "x"), uid 0, gid 0, gecos `""`, dir
+  `/`, shell `/usr/bin/ksh`; `getgrgid(0)` → name **`system`** (AIX gid
+  0; Linux's is "root"), passwd `!`, gid 0, `gr_mem[0]` `root`.
+- Layout: the **open sysroot's 7-field `struct passwd`** (name, passwd,
+  uid, gid, gecos, dir, shell — 48 bytes) and 4-field `struct group`
+  (32 bytes). The VM's raw slot dump reads correctly through these
+  headers on AIX — the interop contract, not AIX's documented 9-field
+  reading with `pw_change`/`pw_class`.
+- Negative lookups → `NULL` with **errno = 3**. Note the oddity,
+  recorded as observed: AIX's errno table (`sysroot/abi/.../errno.h`)
+  numbers `ENOENT` 2 and calls **3 `ESRCH`** — the value AIX's lookups
+  leave is not `ENOENT`. The constant is named `NOENTRY` in the source
+  so the oddity stays visible.
+- Provided set: `getpwnam/getpwuid/getpwnam_r/getpwuid_r`,
+  `getgrnam/getgrgid/getgrnam_r/getgrgid_r`, `getpwent/setpwent/endpwent`,
+  `getgrent/setgrent/endgrent`. The iterators rewind (AIX's `getpwent`
+  reopens after `endpwent`) *(assumed* — the VM did not exercise them*).
+  Iteration exhaustion returns NULL without touching errno (musl's
+  behavior; "no more entries" is not a failed lookup).
+- Mechanism: `libc/build.sh` compiles an explicit source list and links
+  all objects directly (a duplicate definition is a link error), so the
+  six musl passwd/group readers are **dropped** by a build-list entry,
+  not overridden at a path: `passwd/getpwent.c`, `getpw_r.c`, `getpw_a.c`,
+  `getgrent.c`, `getgr_r.c`, `getgr_a.c`. The exported surface is
+  unchanged (exports/missing byte-identical before and after).
+- Side effect verified: the unexplained `socket(1, 80001, 0, ...)`
+  unimplemented-call noise during lookups was musl's `__nscd_query()`
+  (reached from the file-scan miss path) — gone with the built-in path.
+
+### users/groups known gaps (deferred, documented)
+
+- `initgroups`/`getgrouplist` still walk the host's `/etc/group` (musl's
+  code, unchanged; `initgroups` is an AIX export, so reachable). The
+  supplementary-group list AIX gives root (VM: 7 groups 0 2 3 7 8 10 11)
+  is not derivable from the ruled data and `initgroups` ends in a
+  `setgroups` kernel call — deferred rather than guessed; implement over
+  the built-in table when a consumer appears.
+- `getusershell`/`setusershell`/`endusershell` read the host's
+  `/etc/shells` (different API/file; pre-existing) — deferred, same
+  class.
+- The table is minimal by ruling: root + system only. `getpwuid(1)`
+  (daemon on the VM) returns NULL + errno 3 where AIX would return
+  daemon; extending it is a two-line change once there is oracle data.
+- `getgroups` still returns the host's count (kernel-side, `aixemu/
+  fs.c`) — out of the libc scope, observation only.
+- Guest-visible system identity: uname's `nodename`/`gethostname`
+  report `aixemu` (or `$AIXEMU_NODENAME`) — the host hostname never
+  leaks through libc either (`docs/abi/aixemu.md` § System
+  information).
 
 ## Kernel threads (verified on AIX 7.2 TL4 SP2 with probes in tests/aixemu/progs)
 
@@ -372,9 +590,10 @@ loader resolves their `pthread_*` imports from our module, whose
 ## Loader interface (verified on the AIX 7.2 TL4 SP2 VM, 2026-12-09)
 
 Black-box facts about the system loader surface, recorded to feed the
-`dlopen`/`load` TODO. Source: probe kloader-dl (13/13) and probe
-kloader-block, run on the VM. Runtime-printed `dlerror` texts are recorded
-as observed.
+`dlopen`/`load` TODO. Source: probes kloader-dl (13/13), kloader-block,
+kload (12/12) and kblock-call, run on the VM in three rounds
+2026-12-09 (round-2/3 facts: the kload-probes and blockcall reports).
+Runtime-printed `dlerror` texts are recorded as observed.
 
 - `dlopen("./libgreet.a(shr_64.o)", RTLD_NOW|RTLD_MEMBER)` returns a
   **small-integer handle** (h=3, not a pointer); each dlopen call returns a
@@ -402,13 +621,164 @@ as observed.
   kernel-side load services. `load`/`unload` and
   `dlopen`/`dlsym`/`dlclose`/`loadquery` are libc exports; `loadbind` is a
   kernel re-export class (SV3264) import.
+- The per-process loader callback block at `*(&errno + 16)` holds a
+  callback table with **15 contiguous valid descriptors** (+0..+112, all
+  one TOC — one module; probe kloader-block, containment-fixed). From
+  +120 the words read back as PowerPC instruction codes — the walk has
+  left the table into the loader module's text — and a NULL word at +328
+  bounded the scan. The +80 entry is the terminate-modules entry
+  (corroborated: after state damage the process dies in exit processing,
+  consistent with the documented `exit`/`__modfini64` path).
+- **The loader-block entries are NOT black-box callable** (probe
+  kblock-call: 14 entries × 7 shapes, fresh process per pair, VM). The
+  loader-module region is mapped read-only and the entry prologues write
+  through r2 at entry-specific offsets (+0 → r2+0x400, +48/+56 → r2+0;
+  proven: r2=0 moves the fault to 0x400, r2=toc faults on the read-only
+  page at toc+0x400). With r2=block (writable) entry +0 validates its
+  path argument (bogus → 0/ENOENT), but the load path then needs
+  per-process state below the block that cannot be provisioned (mmap
+  refused). **No entry is identified with contract-level confidence** —
+  a negative result, verified on the VM.
+- `/unix` `kload(r3=path, r4=flags, r5 ignored)` (probe kload, VM):
+  needs the same member bit as public `load` — 0x100 (`L_LOADMEMBER`; a
+  single-bit scan over 0x1..0x40000 found 0x100 the only bit that
+  succeeds). Returns a nonzero **mapped, readable address that is NOT
+  the module data base** (stable within a process, varying across
+  processes). Registers nothing with the user loader (the public
+  `loadquery` list is unchanged afterwards). errno untouched on success.
+  Failure shapes return 0 with errno set (ENOENT without the member bit
+  or for a bogus path; ENOEXEC for a whole archive without `(member)`
+  syntax). **A successful `kload` poisons the process for the public
+  loader** when the module was not publicly loaded first: `load()`
+  afterwards → 0/ENOMEM and the `loadquery` walk → SIGSEGV (observed).
+- `/unix` `kloadquery(cmd, buf, len)` (probe kload, VM): accepts cmds
+  1, 3, 4, 5, 6 (cmd 3 returns the LIBPATH `"/usr/lib:/lib"`);
+  `L_GETINFO` (2) → -1/EINVAL, so it is **not the public `loadquery`** —
+  the `ld_info` chain is built in user space, not by the kernel. The
+  buffer length is validated (too small → ENOMEM); errno untouched on
+  success; non-destructive (public `load`/`loadquery` still work
+  afterwards).
+- **Ruling (rounds 2–3):** the system-loader-entry route and the `kload`
+  route are both rejected; aixlibc implements the loader API itself — a
+  mini-loader (module parse/map/relocations/constructors) in aixlibc.
+  Copy the errno semantics: loader calls leave errno untouched on success.
+  (Sources: kload-probes-report §6 and blockcall-report §6; probes
+  tests/aixemu/progs/kload.c and tests/aixemu/progs/kblock-call.c,
+  VM-verified.) The ruling's "own loader block keeping the documented
+  shape" was NOT needed in the end: the guest mini-loader binds a loaded
+  module's imports itself (running-libc self-export binding, below), so
+  no loader-block callbacks were added on either side and aixemu is
+  unchanged.
+
+### Implementation status (M2, 2026-12-09; VM-verified)
+
+aixlibc now implements the full API over its own mini-loader
+(`libc/src/aix/loader.c` + `loader.h`; the core's private interface is
+`__aix_loader_open/sym/info/close/data_base` + `open_plain/live/slot_drop`
+in `libc/private.exports`):
+
+- **API set** (all eight in AIX's export list, exported by
+  libc.a(shr_64.o)): `dlopen/dlsym/dlclose/dlerror` (from `<dlfcn.h>`),
+  `loadquery` (from `<sys/ldr.h>`), and `load/loadbind/unload` —
+  **no open header declares the last three**; their prototypes are the
+  AIX 7.2 Technical Reference forms recorded in kloader-dl.c
+  (`void *load(const char*, unsigned, const char*)`,
+  `int loadbind(int, void*, void*)`, `int unload(void*)`), marked
+  *(assumed)* in the code. LibraryPath is accepted and ignored (the
+  oracle never exercises path search; dependencies resolve relative to
+  the cwd).
+- **Oracle verification**: kloader-dl's 13/13 contract set reproduces
+  under aixemu AND on the VM with our libs (handles small-int + new per
+  call, dlerror one-shot + the recorded
+  catalog/strerror/"Function not implemented (<name>)" patterns, errno
+  ENOENT 2 / EACCES 13 / EINVAL 22, load's L_LOADMEMBER 0x100 + DATA-base
+  return + idempotence + errno-untouched-on-success, loadbind/unload,
+  loadquery sees the module). kloader-dl does not check that the
+  constructor ran (greet returns a positive count either way); the
+  constructor evidence is the -O0 kmod2/kmod3 probes (below). dlsym
+  returns the descriptor address (dataorg+8 for functions — the
+  fnptr-is-descriptor convention, docs/abi/aixemu.md).
+- **Contract status after VM verification** (kmodref + kmod2 probes;
+  this list is the tracked summary, the raw session results are not in
+  the repository):
+  - fini-on-dlclose **VERIFIED on the VM** — the dtor runs when the last
+    reference goes (IBM refcount parity: two handles of one module → the
+    dtor runs once, on the last close).
+  - handle-reuse-after-close **VERIFIED** — both libcs reuse the handle
+    value (ours: lowest free slot).
+  - refcount IBM-parity **VERIFIED** — module identity = canonicalized
+    path (realpath) + member; one handle = one reference; plain and
+    member opens are distinct identities; load()'s reference is held by
+    the module table (the load cache IS the table).
+  - errno-untouched-on-success **VERIFIED** (stale errno after successful
+    load, as observed for IBM).
+- **loadquery scope divergence (ruled):** our list holds the modules the
+  mini-loader loaded (dlopen and load), identity-deduped — one record
+  per module. The system-loaded modules (libc.a, libiconv.a, locale
+  modules...) and the main program are not reproducible from guest code
+  (the loader block carries no module info). The kloader-dl gate
+  ("loadquery sees libgreet") passes. An empty list is just the
+  next-word 0 — ambiguous with a one-record list by the chain format
+  alone, so probes must zero their buffer before querying (kmodref
+  does).
+- **Loader edge contracts** (not VM-observed; from IBM's public
+  load/loadquery documentation or chosen for safety):
+  - `load()` returns the module's entry point (the relocated o_entry
+    descriptor) when the module has one, else the data base
+    *(assumed)*; `loadbind`/`unload` accept either value. Our kit's
+    -shared modules have no entry point (o_snentry 0, o_entry -1), so
+    the observed data-base return (obs 12) is that fallback.
+  - `loadquery(L_GETINFO)` writes the whole list or nothing: a buffer
+    too small for every record is -1/ENOMEM *(assumed)*. Each record is
+    the 48-byte prefix, the filename, NUL, the member name (empty for a
+    plain file), NUL, padded to 8 (sys/ldr.h layout).
+  - A module is in the table while it loads. A cyclic import (A imports
+    B imports A) binds to the in-progress module without a reference,
+    so there is one copy and no reference cycle; a reentrant open of a
+    module whose open is still in progress (e.g. from a dependency's
+    constructor) fails EBUSY *(assumed)*, and loadquery does not list
+    it yet.
+  - `libc.a(shr_64.o)` (or member-less `libc.a`) imports always bind to
+    the running libc; such a dependency is never loaded from a file.
+  - Malformed modules and archives (tables outside the loader section,
+    unterminated names or import strings, bad import ids, relocation
+    operands past a mapping, archive member chains that loop) fail
+    EINVAL; an allocation failure during an open fails ENOMEM instead
+    of aborting.
+- **Recorded limitations (v1):**
+  - `/unix` imports of a loaded module stay unresolved: guest code has
+    no /unix symbol table. The libc chain works (a loaded module's
+    libc.a imports bind to the RUNNING libc's own exports — a
+    link-time-generated self-export table, `self_export` in loader.c;
+    no second mapping, no duplicated state), so printf-style chains
+    through the running, already-bound libc are fine; a loaded module
+    calling a kernel function DIRECTLY would still fault.
+  - Not fully thread-safe: registry/table mutations are __lock-guarded,
+    but module loading runs outside the lock — two concurrent opens of
+    the SAME module may double-load (the single-threaded API contract
+    covers current usage; a reentrant init entry sees the registered
+    module).
+  - **AIX's libc.a does not export plain `strcmp`** (only millicode
+    ___strcmp64; docs/abi/crt0-64.md): kit-clang programs calling
+    strcmp with runtime args emit an import that cannot resolve from a
+    faithful libc.a. Probes/tests hand-roll equality instead.
+  - Constructor verification needs -O0 modules: clang drops unused
+    static constructors at -O1+ and constant-folds simple ones — the
+    "init=42" observation in libgreet (-O2) was a compile-time constant,
+    not evidence the ctor ran (the oracle's inference was unsound; real
+    ctor/dtor evidence is the -O0 kmod2/kmod3 modules, VM-verified).
 - The per-process loader callback block at `*(&errno + 16)` holds a callback
   table with **≥15 entries** (mapped +0..+112 by probe kloader-block). All
   mapped entries share one TOC (one module). The +80 entry is confirmed as
   the terminate-modules entry (the `exit`/`__modfini64` path). Walking past
-  the valid region dereferences garbage and SIGSEGVs — signal containment
-  is not yet implemented. **Which entries `dlopen`/`load` actually use is
-  NOT yet identified** (M2 work).
+  the valid region dereferences garbage and SIGSEGVs (signal containment
+  since implemented — see above). M4 progress (probes kload0/klbc; details and the
+  bounded-dlopen evidence in `docs/abi/aixemu.md` § User-space loader
+  block): **+0 = the runtime load** (data base, idempotent, ENOENT — the
+  `load()` contract above, now working for IBM-libc guests under aixemu)
+  and **+16 = a check/query whose return 0 lets `dlopen` proceed** (the
+  "check/query" reading is an interpretation of the observed cmd=2 only
+  *(assumed)*). The post-load callbacks (+72/+104/+24) remain unidentified.
 
 ## Atomicity: lwarx/stwcx. reservations
 
@@ -434,6 +804,73 @@ Consequence for libc: a spin acquisition must be the `lwarx`/`stwcx.` pair
 (`a_cas(l, 0, 1)`), never a bare `stwcx.`; a release is a plain store after a
 `sync` (`a_pre_llsc()`), not a conditional store. This is an interface fact
 about the primitive, not about any IBM implementation.
+
+## User context: the four context functions (ENOSYS stubs, *(assumed)*)
+
+AIX exposes the user-context interface through `<sys/ucontext.h>`, and AIX
+itself ships `<ucontext.h>` as a thin `#include <sys/ucontext.h>` alias (guard
+`_H_UCONTEXT`). The open libc mirrors that exactly: `sysroot/include-aix/
+ucontext.h` is the same thin alias, and `sysroot/include-aix/sys/ucontext.h`
+declares the four functions against `ucontext_t` (the AIX prototype shape,
+under the same feature-test macros as the `ucontext_t` definition):
+`getcontext(ucontext_t *)`, `setcontext(const ucontext_t *)`,
+`makecontext(ucontext_t *, void (*)(), int, ...)`,
+`swapcontext(ucontext_t *, const ucontext_t *)`.
+
+The `ucontext_t` / `mcontext_t` layouts are the AIX ones already in
+`bits/signal.h` (ucontext_t 688 B embedding `struct __context64`; `struct
+__extctx` 4096 B), regression-checked by `sysroot/abi/sigcontext.spec` (21/21)
+and `extctx.spec` (10/10). The layouts were already in place; the exposure and
+the four functions are the addition.
+
+The four are provided as ENOSYS stubs (`libc/src/aix/context.c`). The AIX
+headers give only the prototypes; the save/restore *contract* (which GPRs/FPRs/
+VRs, MSR handling, extctx VMX-vs-VSX, signal-mask semantics) is undocumented
+in any available source, and no consumer in the tree calls them (the M4 signal
+probes fill the context in the kernel, not through libc). Rather than invent
+semantics they report the operation unavailable. Contracts *(assumed)*:
+
+| Function | Stub behaviour *(assumed)* |
+|---|---|
+| `getcontext(uc)` | `errno = ENOSYS` (109), returns -1 |
+| `setcontext(uc)` | `errno = ENOSYS`, returns -1 |
+| `makecontext(uc, fn, argc, ...)` | `errno = ENOSYS` (void — errno is the only signal) |
+| `swapcontext(ouc, uc)` | `errno = ENOSYS`, returns -1 |
+
+`ENOSYS` = 109 is a measured AIX fact (`bits/errno.h`). The return conventions
+(-1 + errno; void sets errno only) follow the POSIX shape implied by the
+prototypes; the AIX headers do not state them. Verified under aixemu:
+`getcontext` returns -1 / errno 109 (probe `tests/aixemu/progs/crypt-ucontext.c`).
+
+## libcrypt: a remainder-only stub archive
+
+IBM's `libcrypt.a(shr_64.o)` exports eight names (XCOFF loader section, AIX
+7.2 TL4 SP2 reference): `salt_len`, `max_history_size`, `encrypted_pw_passlen`,
+`_valid_crypted`, `crypt`, `crypt_r`, `max_pw_passlen`, `getpass_auto`. Six of
+those eight — `crypt`, `crypt_r`, `salt_len`, `max_history_size`,
+`encrypted_pw_passlen`, `max_pw_passlen` — are **also** exported by
+`libc.a(shr_64.o)` on AIX (IBM's own libc.a carries the same six), so they
+belong to `libc.a`. Our open `libc.a` implements `crypt` and `crypt_r` (musl's
+`src/crypt`). It does **not** yet implement the four password-policy names
+`salt_len`, `max_history_size`, `encrypted_pw_passlen` and `max_pw_passlen`:
+a program links against them (the sysroot `libc.a` stub exports them) but they
+are unresolved at run time under aixlibc, and `libc/build.sh` lists them in
+`build/libc/missing`. Their contracts are not yet established, so they are an
+open parity gap. Only `_valid_crypted` and `getpass_auto` are libcrypt-only
+(absent from IBM's libc.a entirely).
+
+Our `sysroot/libs/libcrypt.a` therefore exports **only the two libcrypt-only
+names** (`_valid_crypted`, `getpass_auto`, class `DS`) as link-only stubs.
+This is deliberate, driven by runtime behaviour: the AIX link order puts
+`-lcrypt` before the implicit `-lc`, so if libcrypt.a re-exported `crypt` the
+linker would bind a program's `crypt` reference to `libcrypt.a(shr_64.o)` — and
+aixlibc has no runtime `libcrypt` module, so the program would fail at run time
+with `aixemu: cannot find libcrypt.a`. Keeping the six in `libc.a` alone is
+what makes `-lcrypt` + `crypt()` resolve and run (the real crypt is musl's, in
+`libc.a(shr_64.o)`). `_valid_crypted` / `getpass_auto` have no consumer in the
+tree, so link-only stubs suffice. Verified: `-lcrypt` + `crypt()` links and
+runs, and the two remainder names link with `-lcrypt` (probe
+`tests/aixemu/progs/crypt-ucontext.c`).
 
 ## VM verification status (AIX 7.2 TL4 SP2, session of 2026-12-09)
 
@@ -462,12 +899,15 @@ Verified on the real VM during the 2026-12-09 session (probes in
    § Pthread object layouts).
 6. Big-endian cond-seq and pipe/poll futex timing — verified by the VM
    threads run (cond wait/signal correct on real AIX).
+7. kloader-block containment and entry identification — probes
+   kloader-block (6/6 contained walk) and kblock-call (identification
+   sweep: no entry black-box callable; § Loader interface records the
+   ruling).
 
 Still open:
 
-- kloader-block: signal containment past the valid callback-table region,
-  and identification of which entries `dlopen`/`load` use (M2 work; see
-  § Loader interface).
+- The remaining loader callback entries, and the post-load `dlopen`
+  path (+72/+104/+24 — `load()` itself works; see § Loader interface).
 - Storage class of `__n_pthreads`/`__multi_threaded`: our libpthreads
   module exports them as `UA` (the real AIX list carries `RW`); the `UA`
   re-export resolves on the real loader (the VM threads run passed), but

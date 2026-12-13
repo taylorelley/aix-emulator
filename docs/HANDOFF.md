@@ -66,8 +66,8 @@ under `umask 002` -- the `ls -l` check depends on it):
 | Command | Expected |
 |---|---|
 | `tools/check.sh` | all ok (ABI facts, runtime builds; needs `tools/build-libcxx.sh` first) |
-| `tests/aixemu/run.sh` | 26 PASS (7 IBM-binary checks need `private/`; the 19 32-bit checks need the 32-bit stack — `exec32.sh` SKIPs when it is absent) |
-| `tests/libc/run.sh` | 32 PASS (6 open-libc checks + the 26 chained from `tests/aixemu/run.sh`; the 7 IBM-binary checks need `private/`) |
+| `tests/aixemu/run.sh` | IBM-binary checks from `private/` + the 5 M4 probes + the exec32 32-bit suite (exec32 SKIPs when the 32-bit stack is absent) |
+| `tests/libc/run.sh` | open-libc checks; chains `tests/aixemu/run.sh` when `private/` is present |
 | `tests/aixemu/progs/exec32.sh` | 19 PASS (the 32-bit suite: hello + k32 probes + k32priv + the 32-bit tool equivalents; SKIPs unless `vm/build-qemu.sh` + `aixemu/build.sh` + `libc/build.sh --target=powerpc-ibm-aix` + `tools/mkkit.sh` have run — it is NOT in the CI build matrix, CI builds no emulator) |
 
 The AIX VM is optional and is needed only to verify facts on real AIX. It is
@@ -82,9 +82,15 @@ on it, and `vm/fetch-ref.sh` refreshes `private/vm-ref`.
 - **aixemu:** runs 64-bit XCOFF programs on Linux under qemu-ppc64. It
   supports fork/exec, signals, pipes, the AIX root overlay, and kernel threads
   over Linux clone with per-thread errno. Facts are in `docs/abi/aixemu.md`.
-- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,465 of the
+- **aixlibc (`libc/`):** musl 1.2.6 plus AIX glue. It provides 1,549 of the
   3,148 exports of IBM's `libc.a(shr_64.o)`, and `build/libc/missing` lists
-  the rest. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
+  the rest (1,599 names; the file's 1,600th line is a `#` artifact of the
+  exports file's comment header). The usage-driven work is complete (M3,
+  branch `missing-exports`): of the 77 missing names the IBM 64-bit
+  binaries actually import, only the 8 deferred libc128/fragment names and
+  M2's `load`/`loadbind` remain; the other ~1,500 zero-usage names stay
+  unexported by decision — the list measures AIX's export surface, not
+  demand. IBM's `ls`, `ksh93` and `make` run on it under aixemu, and on the
   real VM via `LIBPATH`. Facts are in `docs/abi/aixlibc.md`.
 - **Limits:** libc is multi-threaded for the implemented pthread API (TODO
   1 below), but there is no `__thread`/TLS yet -- no
@@ -212,40 +218,159 @@ on TODO 2 (sockets).
 
 ### 3. dlopen / load
 
-- [ ] Find out how IBM's libc reaches the system loader for
+- [x] Find out how IBM's libc reaches the system loader for
       `load`/`loadbind`/`unload`/`dlopen`. Treat it as a black box: probe the
       loader callback block at `*(&errno + 16)`, whose terminate entry at +80
       is already used by `exit`. Record the contract in
       `docs/abi/aixlibc.md`.
-      Progress 2026-12-09: the dlopen/load black box is mapped (probe
-      kloader-dl, 13/13 -- contracts recorded in `docs/abi/aixlibc.md` §
-      Loader interface: small-integer handles, constructors run on dlopen,
-      `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
-      conventions ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on
-      success). The callback block table has ≥15 mapped entries (+0..+112,
-      +80 = terminate-modules confirmed, all sharing one TOC), but walking
-      past the valid region segfaults (containment pending) and the
-      individual entries are not yet identified. Left unchecked until entry
-      identification is done (M2).
-- [ ] Replace the `dlopen` stubs in `compat.c`. Implement the matching
+      Answer (2026-12-09, three VM probe rounds): the black box is mapped
+      (kloader-dl 13/13 — contracts in `docs/abi/aixlibc.md` § Loader
+      interface: small-integer handles, constructors run on dlopen
+      (that one shown by the -O0 kmod2/kmod3 probes; kloader-dl's score
+      covers only the assertions it makes), `load` needs `L_LOADMEMBER` 0x100 and returns the DATA base, errno
+      ENOENT 2 / EACCES 13 / EINVAL 22, errno never cleared on success).
+      The callback block table holds 15 contiguous valid descriptors
+      (+0..+112, +80 = terminate-modules, one TOC; kloader-block
+      containment walk 6/6), **but the entries are NOT black-box
+      callable** (kblock-call: read-only loader region, r2-writing
+      prologues; no entry identified with contract-level confidence) and
+      `/unix` `kload` maps-but-registers-nothing and **poisons the
+      process** for public loader calls (kload probe). Ruling: both
+      routes rejected — aixlibc implements the loader API itself
+      (mini-loader).
+- [x] Replace the `dlopen` stubs in `compat.c`. Implement the matching
       callback in aixemu (`aixemu/xcoff.c` already loads modules).
+      Done (M2, 2026-12-09): the dlopen/load family is implemented over
+      the mini-loader (`libc/src/aix/loader.c` — module parse/map,
+      loader-section relocations, symbol table, TOC, `__rtinit`
+      init/fini, module identity + refcount with fini on last close,
+      running-libc self-export import binding; stubs removed). **No
+      aixemu callback changes were needed** — the guest mini-loader binds
+      a loaded module's imports itself, so the aixemu loader stayed
+      untouched. Verified: kloader-dl 13/13 + kmodref 11/11 under aixemu
+      and on the VM with our libs (summary: docs/abi/aixlibc.md § Contract
+      status after VM verification); shlib runtime test
+      in `tests/libc/run.sh` (14 PASS). Quirk noted: a fresh-worktree
+      build of one intermediate commit hit a layout-sensitive BFD
+      assertion (xcofflink.c:2973) — same commit builds in the main
+      worktree; no workaround was needed in the end (flagged for
+      PR-prep re-verification).
+      Remaining gaps (annotated, not defects): `/unix` imports of loaded
+      modules stay unresolved in v1 (libc chains work via the running
+      bound libc; a module calling a kernel function directly would
+      fault); loadquery lists mini-loader modules only (system modules +
+      main program not reproducible from guest code — ruled scope).
 
-### 4. Missing exports
+### 4. Missing exports — done (M3, 2026-12-09, branch `missing-exports`)
 
-- [ ] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
-      binaries in `private/` to choose the order. Next up:
-      - the `__x*` locale-object variants;
-      - `regcmp`/`regex`;
-      - utmp/utmpx;
-      - `getuinfo`;
-      - the remaining security/user-database calls (returning ENOSYS or
-        empty results is acceptable where behaviour is undocumented).
+- [x] Use the counts in `build/libc/missing` against the 67 IBM 64-bit
+      binaries in `private/` to choose the order. (Done: a usage
+      analysis, kept outside this repo with the per-wave reports,
+      ranked all 1,683 missing names; only 77 are imported by any
+      binary. Implemented in usage order as waves 1-4 plus the stub
+      tasks; `docs/abi/aixlibc.md` § M3 missing-exports records the
+      contracts and `tests/m3/run.sh` with the `m3*` probes checks them.)
+      - [x] the `__x*` locale-object variants (wave 2b: 32 names —
+            thin adapters over the current locale; the handle-
+            insensitivity divergence from AIX is named in localex.c).
+      - [x] `regcmp`/`regex` (wave 3: the regcmp dialect over musl's
+            POSIX ERE, with `(re)$n` capture outputs and `__loc1`; the
+            mapping is *(assumed)* and probe-pinned).
+      - [x] utmp/utmpx (task 6: the 7 `_r` names ENOSYS-stubbed — zero
+            64-bit usage, 32-bit-relevant only (TODO 6); the non-`_r`
+            variants were already provided).
+      - [x] `getuinfo` (task 6: getuinfo/getuinfo_r/getuinfox ENOSYS-
+            stubbed — zero 64-bit usage; plus gettimer, the controller
+            ruling — kdb_64 + liblvm.a members import it).
+      - [x] the remaining security/user-database calls (waves 3/6:
+            ENOSYS stubs for GetUserAttrsUID/MatchAnyAuthsList/
+            getauthdb/setauthdb/putpfileattr + the cron/wlmd/chfs64
+            singletons, per the ENOSYS-acceptable ruling).
+      - Also landed in the waves: the AF* attribute-file API (wave 2c,
+            real), `__run_initial_ctors`/`__run_final_dtors` (wave 2a),
+            `rpmatch` + the sys_errlist family + `_B1_load` (wave 1),
+            aclx* (wave 3 ENOSYS stubs — no kernel ACL interface on
+            this branch), nlist64 + the ntoa family (wave 4, real).
+- [ ] `load`/`loadbind`: provided by M2's loader work (PR #4) — not
+      re-implemented here (Global Constraints); they stay in
+      `build/libc/missing` on this branch until the merge.
+- Deferred, documented: the libc128 128-bit printf/scanf family +
+      fragment internals (8 names: `_doprnt128`, `_doscan128`,
+      `_dowprnt128`, `_dowscan128`, `cur_locale`,
+      `__get_lc_charmap_ptr`, `blocks_per_bucket`,
+      `_create_notification_thread` — hard, low usage); the wave-5
+      member-only families (101 names remaining after the waves under
+      the task-7 rescan — the analysis's "90" label was its narrower
+      52-library scope; the count reconciliation is in the
+      `docs/PLAN.md` M3 phase note). Deferred to the IBM-shared-libs
+      milestone (when those libraries run against our libc).
 
 ### 5. aixemu gaps
 
-- [ ] C++ static constructors: the runtime `ctors` test fails under aixemu
-      with any libc. The likely cause is module init/term ordering in the
-      exec initialisation routine.
+M4 (2026-12-09, branch `aixemu-gaps`) closed the signal / system-info /
+users-groups / loader-block gaps against real AIX. The VM record is the
+oracle (probes ksigctx/ksysinfo/kusers/kload0, commit 4da1b43); the
+contracts are in `docs/abi/aixemu.md` and `docs/abi/aixlibc.md`, the
+phase note in `docs/PLAN.md`. Per area:
+
+- [x] **Signal delivery.** Faults now fill the guest AIX `ucontext_t`
+      from the fault frame (gpr[0..31], iar, lr, msr, cr — plus ctr/xer;
+      offsets per `sysroot/abi/sigcontext.facts`), carry the AIX si_code
+      namespace (SEGV 50, ILL 30, TRAP 8) with the fault address at
+      siginfo offset +24 (the si_pid/si_uid slots are not used for
+      faults), and the default action for an unhandled fault is a real
+      death by signal (the aixemu report line is kept for debugging,
+      then SIG_DFL + re-raise; a waiting parent sees WIFSIGNALED).
+      Non-fault delivery (kill/raise/pthread_kill) is byte-identical.
+- [x] **sigaltstack.** Fixed: the ENOMEM was a `stack_t` field-order
+      mismatch — AIX is ss_sp@0/ss_size@8/ss_flags@16 (40 B), Linux
+      ppc64 is ss_sp@0/ss_flags@8/ss_size@16 — converted at the
+      kernel-call boundary. SA_ONSTACK delivery works.
+- [x] **Public `sigaction()`.** Wired for aixlibc guests: a
+      `SYS_rt_sigaction` case in `libc/src/aix/syscall.c` converts
+      musl's request into the `_sigaction` kernel call (musl's 32-byte
+      k_sigaction layout; 8-byte mask crossing; SA_RESTORER stripped).
+      Probe: `tests/aixemu/progs/ksigpub.c`.
+- [x] **Low-memory extent.** The readable window is now 0x0–0x2000000
+      (32 MiB; AIX shows reads succeeding ≥ 16 MiB). Zero-filled, with a
+      fallback to the old 128 KB page-0 window on mapping collision.
+- [x] **_system_configuration / uname / sysconfig.** The ~25 nonzero VM
+      words are static defaults (clock words stay computed: Xint/Xfrac
+      1/1 under qemu's ns mftb); uname: machine `000000000000`,
+      nodename/gethostname `aixemu` with an `AIXEMU_NODENAME` override —
+      the Linux hostname is never read; `sysconfig`/`read_sysconfig`
+      implement the observed shapes (IBM libc's init read_sysconfig no
+      longer ENOSYSes).
+- [x] **users/groups.** Built-in minimal AIX-format database in aixlibc
+      (`libc/src/aix/users.c`): root → `/` + `/usr/bin/ksh`, gid 0 →
+      `system`/`!`, negative lookups NULL + errno 3; the six musl
+      passwd/group readers are dropped from the build; host files are
+      never read (anti-leak proven with a poisoned `AIXEMU_ROOT`). The
+      `socket(1, 80001, ...)` noise was musl's `__nscd_query` — gone.
+- [ ] **Known gaps (deferred, documented):**
+  - `initgroups`/`getgrouplist` still walk the host's `/etc/group`
+    (musl code); `getusershell` family reads the host's `/etc/shells`.
+    Deferred — implement over the built-in table when a consumer
+    appears (the AIX root group list is not derivable from the ruled
+    data, and `initgroups` ends in a `setgroups` kernel call).
+  - `dlopen` for IBM-libc guests: advances past loader callbacks +16
+    (check, 0 = proceed) and +0 (the runtime load — `load()` itself
+    works fully) but dies in the post-load callbacks (+72/+104/+24, a
+    loadquery-style doubling loop ending ENOMEM). Bounded gap; the
+    evidence is in `docs/abi/aixemu.md` § User-space loader block, and
+    probes `tests/aixemu/progs/kload0.c` and `klbc.c` reproduce it
+    (run with `AIXEMU_TRACE=1` for the callback trace).
+    dlopen(nonexistent) ends ENOSYS under aixemu vs AIX's ENOENT.
+  - `load_module`'s `parse()` still `die`s on a malformed runtime XCOFF
+    (a corrupt runtime load crashes the loader instead of erroring —
+    v1 edge).
+  - `sysconf` processor counts are host-derived (ruling 6 — harmless).
+- [x] C++ static constructors: fixed 2026-12-09 (branch `aixemu-ctors`). The
+      r19 exec-init routine now runs the program's `__rtinit` init entry before
+      main, and the loader's +80 terminate callback runs the fini entry at
+      exit (*(assumed)* pending VM verification); facts in docs/abi/aixemu.md.
+      The `ctors` runtime test passes under aixemu with both IBM's libc and
+      aixlibc and is a regression gate in tests/libc/run.sh (14 PASS).
 - [ ] Optional: increase the coverage of the IBM command set under aixemu
       (run more binaries from `private/` and fix what breaks).
 
@@ -332,7 +457,9 @@ on TODO 2 (sockets).
 - `libc/build.sh --probe` compiles without linking, which is a quick way to
   check for errors.
 - Override a musl file by putting a copy at the same path under `libc/src/`.
-  For AIX-only code use `libc/src/aix/`. Source edits to musl go through
+  For AIX-only code use `libc/src/aix/`. To replace several musl files at
+  once (users/groups), drop them from the build list instead -- see
+  `libc/build.sh` and `libc/README.md`. Source edits to musl go through
   `libc/patch-stage.py` (EDITS list).
 - If a kernel function is re-exported without the `syscall3264` class, the
   loader treats it as data and the program jumps to 0.
